@@ -1013,10 +1013,17 @@ def _missav_search(code, hosts):
     return None, "**__搜索失败：镜像均不可达，请稍后再试__**"
 
 
-def _search_page_markup(token, results, page):
+def _library_link(code):
+    """User-opened catalog link only. Does not claim a match or start a download."""
+    return InlineKeyboardButton(
+        f"⭐ LTXLib · {code} · 外部查询 ↗",
+        url="https://ltxlib.dpdns.org/movie/" + quote(code, safe=""))
+
+
+def _search_page_markup(token, results, page, code):
     """Keyboard for one card page: one result per row (title + badge),
     footer 上一页/下一页 only when another page exists."""
-    rows = []
+    rows = [[_library_link(code)]]
     start = page * _SEARCH_PAGE_SIZE
     for i in range(start, min(start + _SEARCH_PAGE_SIZE, len(results))):
         item = results[i]
@@ -1037,11 +1044,12 @@ def _search_page_markup(token, results, page):
     return InlineKeyboardMarkup(rows)
 
 
-async def _edit_or_reply(message_obj, fallback_message, text):
+async def _edit_or_reply(message_obj, fallback_message, text, code):
+    markup = InlineKeyboardMarkup([[_library_link(code)]])
     try:
-        await message_obj.edit_text(text)
+        await message_obj.edit_text(text, reply_markup=markup)
     except Exception:
-        await fallback_message.reply_text(text)
+        await fallback_message.reply_text(text, reply_markup=markup)
 
 
 async def start_missav_search(message, raw_code):
@@ -1063,10 +1071,10 @@ async def start_missav_search(message, raw_code):
         logger.exception("search crashed")
         results, err = None, f"**__搜索出错：{e}__**"
     if err:
-        await _edit_or_reply(notice, message, err)
+        await _edit_or_reply(notice, message, err, code)
         return
     if not results:
-        await _edit_or_reply(notice, message, f"❌ **__未找到与 {code} 相关的结果__**")
+        await _edit_or_reply(notice, message, f"❌ **__未找到与 {code} 相关的站内下载结果__**", code)
         return
     await _safe_delete(notice)
     await _send_search_card(message, code, results)
@@ -1090,7 +1098,7 @@ async def _send_search_card(message, code, results):
                     "选中后可再选版本）"),
     }
     _SEARCH_PROMPTS[message.from_user.id] = prompt
-    markup = _search_page_markup(token, results, 0)
+    markup = _search_page_markup(token, results, 0, code)
     counts = {}
     for r in results:
         key = r.get("source", "missav")
@@ -1100,6 +1108,7 @@ async def _send_search_card(message, code, results):
         f"🔍 **{code}** 搜索结果 {len(results)} 条（{src_line}）\n"
         f"（{_GETAV_PROMPT_TTL // 60} 分钟内有效，/stop 可取消；"
         "选中后可再选版本）")
+    caption += "\nLTXLib 为外部查询入口，未核验是否收录。"
     prompt["caption"] = caption
     card = None
     thumb = next((r["thumb"] for r in results if r["thumb"]), "")
@@ -1299,7 +1308,7 @@ async def search_action_callback(client, query):
         prompt.pop("picked", None)
         await _edit_search_card(
             prompt, prompt.get("caption", "🔍 搜索结果"),
-            _search_page_markup(token, prompt["results"], prompt.get("page", 0)))
+            _search_page_markup(token, prompt["results"], prompt.get("page", 0), prompt["code"]))
         try:
             await query.answer()
         except Exception:
@@ -1371,7 +1380,7 @@ async def search_burn_callback(client, query):
         prompt.pop("_gav_data", None)
         await _edit_search_card(
             prompt, prompt.get("caption", "🔍 搜索结果"),
-            _search_page_markup(token, prompt["results"], prompt.get("page", 0)))
+            _search_page_markup(token, prompt["results"], prompt.get("page", 0), prompt["code"]))
         return
     want = choice == "yes"
     prompt["want_subtitle"] = want
@@ -1400,7 +1409,7 @@ async def search_page_callback(client, query):
     prompt["page"] = page
     try:
         await prompt["card"].edit_reply_markup(
-            reply_markup=_search_page_markup(token, prompt["results"], page))
+            reply_markup=_search_page_markup(token, prompt["results"], page, prompt["code"]))
     except Exception:
         pass
     try:

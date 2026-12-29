@@ -214,6 +214,7 @@ def test_search_no_results_message(ytdl, monkeypatch):
     msg = _Card()
     asyncio.run(ytdl.start_missav_search(msg, "SSIS-405"))
     assert any("未找到" in n.text for n in msg.notices)
+    assert msg.notices[-1].reply_markup.buttons[0][0].url.endswith("/movie/SSIS-405")
     assert not msg.photos
 
 
@@ -242,8 +243,10 @@ def test_search_card_shows_cover_and_rows_even_for_single_hit(ytdl, monkeypatch)
     # D2：唯一命中也出卡片确认；封面 photo 卡先行
     assert len(msg.photos) == 1
     markup = msg.photos[0][2]
-    assert len(markup.buttons) == 1        # one row per result
-    assert "中文字幕" not in markup.buttons[0][0].text   # badge "" → 不加
+    assert len(markup.buttons) == 2
+    assert markup.buttons[0][0].url == "https://ltxlib.dpdns.org/movie/SSIS-405"
+    assert markup.buttons[1][0].callback_data.endswith(":0")
+    assert "中文字幕" not in markup.buttons[1][0].text   # badge "" → 不加
     assert "SSIS-405" in markup.buttons[0][0].text
     prompt = ytdl._SEARCH_PROMPTS[42]
     assert prompt["is_photo"] is True and prompt["card"] is msg.cards[0]
@@ -260,7 +263,7 @@ def test_search_card_badge_shown_and_text_fallback_without_thumb(ytdl, monkeypat
     assert len(msg.notices) >= 1
     markup = msg.notices[-1].reply_markup
     assert markup is not None
-    assert "｜中文字幕" in markup.buttons[1][0].text
+    assert "｜中文字幕" in markup.buttons[2][0].text
 
 
 def test_search_pagination_next_page_footer(ytdl, monkeypatch):
@@ -270,7 +273,7 @@ def test_search_pagination_next_page_footer(ytdl, monkeypatch):
     asyncio.run(ytdl.start_missav_search(msg, "SSIS-405"))
     markup = msg.photos[0][2]
     # page 0: 6 rows + footer nav
-    assert len(markup.buttons) == 7
+    assert len(markup.buttons) == 8
     assert "下一页" in markup.buttons[-1][0].text
     # turn the page via the footer callback
     token = ytdl._SEARCH_PROMPTS[42]["token"]
@@ -280,7 +283,8 @@ def test_search_pagination_next_page_footer(ytdl, monkeypatch):
     card = msg.cards[0]
     assert len(card.markups) == 1
     page2 = card.markups[0]
-    assert len(page2.buttons) == 3         # 2 result rows + nav row
+    assert len(page2.buttons) == 4
+    assert page2.buttons[0][0].url == markup.buttons[0][0].url
     assert "上一页" in page2.buttons[-1][0].text
     assert "下一页" not in page2.buttons[-1][0].text
 
