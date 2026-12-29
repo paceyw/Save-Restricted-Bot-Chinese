@@ -391,3 +391,29 @@ def test_cancelled_prepare_cleans_file_and_progress_message(deliver_env):
     downloaded = asyncio.run(run())
     assert not Path(downloaded).exists()
     assert main_bot.deleted
+
+
+def test_large_public_copy_has_receipt_without_download(deliver_env):
+    module, _, fetch = deliver_env
+    client = _Client()
+    fetch.fetch_origin[(7, 'chat')] = True
+    message = _message(document=types.SimpleNamespace(file_size=3160925969))
+    message.id = 31
+    calls = []
+
+    async def copy(target, source, mid, **kwargs):
+        calls.append((target, source, mid))
+        return types.SimpleNamespace(id=52)
+
+    client.copy_message = copy
+    _, prep = asyncio.run(module.prepare_msg(
+        client, client, message, '42', 'public', 7, 'chat', settings=_settings()))
+    assert asyncio.run(module.finish_prepared_msg(prep)) == 'Sent by server copy.'
+    assert calls == [(42, 'chat', 31)] and not client.download_paths
+
+    async def timeout(*args, **kwargs):
+        raise TimeoutError()
+
+    client.copy_message = timeout
+    assert "TimeoutError" in asyncio.run(module.finish_prepared_msg(prep))
+    assert not client.download_paths

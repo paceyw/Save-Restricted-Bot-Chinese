@@ -929,6 +929,11 @@ async def prepare_msg(c, u, m, d, lt, uid, i, oc=None, *, settings, task_id=None
                 th=None,
                 downloads_dir=downloads_dir,
             )
+            size = max((getattr(getattr(m, kind, None), "file_size", 0) or 0)
+                       for kind in ("video", "audio", "document"))
+            if lt == "public" and size > 2000 * 1024**2 and not getattr(m, "has_protected_content", False):
+                prep.kind = "server_copy"
+                return None, prep
             if direct:
                 return None, prep
             result = await _download_prepared_msg(prep)
@@ -1169,6 +1174,20 @@ async def finish_prepared_msg(prep):
             return 'Sent.'
         except Exception as e:
             return f'Error: {str(e)[:50]}'
+
+    if prep.kind == "server_copy":
+        # Use the configured sender and topic. Never retry ambiguous sends.
+        try:
+            sent = await prep.sender.copy_message(
+                prep.tcid, prep.i, prep.m.id, caption=prep.ft,
+                reply_to_message_id=prep.rtmid)
+            if not getattr(sent, "id", None):
+                return "❌ 大文件复制未取得回执，请检查目标频道"
+            _receipt(sent)
+            return "Sent by server copy."
+        except Exception as exc:
+            print(f"Large message copy failed: {type(exc).__name__}")
+            return f"❌ 大文件复制失败：{type(exc).__name__}"
 
     if prep.kind == 'direct':
         try:
