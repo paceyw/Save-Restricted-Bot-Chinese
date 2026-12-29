@@ -256,7 +256,7 @@ def test_discover_missav_variants_all_blocked_falls_back(monkeypatch):
     found = asyncio.run(missav.discover_missav_variants(
         "https://missav.ai/cn/sone-543-chinese-subtitle"))
     assert found == [
-        ("cn", "https://missav.ai/cn/sone-543-chinese-subtitle", "中文字幕")]
+        ("cn", "https://missav.ai/cn/sone-543-chinese-subtitle", "版本待确认")]
 
 
 def test_discover_missav_variants_unreachable_falls_back(monkeypatch):
@@ -265,7 +265,7 @@ def test_discover_missav_variants_unreachable_falls_back(monkeypatch):
         lambda url, headers=None, timeout=None, max_bytes=None: (None, "conn reset"))
     found = asyncio.run(
         missav.discover_missav_variants("https://missav.ai/sone-543"))
-    assert found == [("raw", "https://missav.ai/sone-543", "原版")]
+    assert found == [("raw", "https://missav.ai/sone-543", "版本待确认")]
 
 
 # ─── subtitle track + VTT merge (issue #18) ────────────────────────────────────
@@ -283,15 +283,15 @@ def test_select_subtitle_media_prefers_zh_name():
     assert missav.select_subtitle_media(pl) == "subs/zh.m3u8"
 
 
-def test_select_subtitle_media_falls_back_to_default():
+def test_select_subtitle_media_rejects_english_default():
     text = MASTER_SUBS_ZH.replace(
         '#EXT-X-MEDIA:TYPE=SUBTITLES,GROUP-ID="subs",NAME="中文",'
         'DEFAULT=NO,AUTOSELECT=YES,URI="subs/zh.m3u8"\n', "")
     pl = m3u8_load(text)
-    assert missav.select_subtitle_media(pl) == "subs/en.m3u8"
+    assert missav.select_subtitle_media(pl) is None
 
 
-def test_select_subtitle_media_any_when_unlabeled():
+def test_select_subtitle_media_rejects_foreign_names():
     text = (
         "#EXTM3U\n"
         '#EXT-X-MEDIA:TYPE=SUBTITLES,GROUP-ID="subs",NAME="English",URI="subs/en.m3u8"\n'
@@ -299,7 +299,7 @@ def test_select_subtitle_media_any_when_unlabeled():
         "#EXT-X-STREAM-INF:BANDWIDTH=1,SUBTITLES=\"subs\"\nprog.m3u8\n"
     )
     pl = m3u8_load(text)
-    assert missav.select_subtitle_media(pl) == "subs/en.m3u8"
+    assert missav.select_subtitle_media(pl) is None
 
 
 def test_select_subtitle_media_skips_uri_less_entries():
@@ -309,7 +309,7 @@ def test_select_subtitle_media_skips_uri_less_entries():
         '#EXT-X-MEDIA:TYPE=SUBTITLES,NAME="real",URI="subs/real.m3u8"\n'
         '#EXT-X-STREAM-INF:BANDWIDTH=1,SUBTITLES="subs"\nprog.m3u8\n'
     )
-    assert missav.select_subtitle_media(m3u8_load(text)) == "subs/real.m3u8"
+    assert missav.select_subtitle_media(m3u8_load(text)) is None
 
 
 def test_select_subtitle_media_none_on_plain_master():
@@ -1256,13 +1256,13 @@ def test_extract_video_details_degrades_without_panel():
 
 def test_extract_video_details_uncensored_leak_slug():
     # real missav suffix is "-uncensored-leak" (e.g. cawd-629-uncensored-leak);
-    # "-uncensored-leaked" legacy spelling resolves to the same 无码破解 badge
+    # "-uncensored-leaked" is a separate 流出 marker
     d = missav.extract_video_details(
         "<html></html>", "https://missav.ai/cn/stars-804-uncensored-leak")
     assert d["badges"] == ["无码破解"]
     d = missav.extract_video_details(
         "<html></html>", "https://missav.ai/cn/stars-804-uncensored-leaked")
-    assert d["badges"] == ["无码破解"]
+    assert d["badges"] == ["无码流出"]
 
 
 def test_build_caption_full_format():
@@ -1960,3 +1960,15 @@ def test_burn_env_falls_back_when_xdg_missing(monkeypatch):
     monkeypatch.setenv("XDG_CACHE_HOME", "/nonexistent/fc-xyz")
     env = missav._burn_env()
     assert env is not None and os.path.isdir(env["XDG_CACHE_HOME"])
+
+
+def test_no_eager_binary_conversion():
+    response = missav._BufferedResponse(200, b"data", "https://example.org")
+    assert response.content == b"data" and response._text is None
+    assert response.text == "data"
+
+
+def test_wrong_subtitle_group_rejected():
+    text = MASTER_SUBS_ZH.replace(
+        'GROUP-ID="subs",NAME="中文"', 'GROUP-ID="other",NAME="中文"')
+    assert missav.select_subtitle_media(m3u8_load(text)) is None

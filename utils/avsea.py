@@ -14,7 +14,7 @@ import html as html_lib
 import json
 import logging
 import re
-from urllib.parse import quote, urljoin, urlparse
+from urllib.parse import urlparse
 
 from utils.missav import (
     MissAVError,
@@ -22,6 +22,7 @@ from utils.missav import (
     _download_hls_core,
     _http_get,
     _looks_blocked,
+    _meta_content,
 )
 
 logger = logging.getLogger(__name__)
@@ -30,7 +31,6 @@ AVSEA_HOST = "avsea.site"
 AVSEA_BASE = f"https://{AVSEA_HOST}"
 DEFAULT_HOSTS = (AVSEA_HOST,)
 
-_OG_TITLE_RE = re.compile(r'property="og:title" content="([^"]+)"')
 _OG_IMAGE_RE = re.compile(r'property="og:image" content="([^"]+)"')
 _GENRE_RE = re.compile(r'href="/genre/[^"]*"[^>]*title="([^"]+)"')
 _M3U8_RE = re.compile(r'(https?://[^\s"\'<>\\]+?\.m3u8[^\s"\'<>\\]*)')
@@ -96,11 +96,18 @@ def _nuxt_hls_entries(html):
         return []
     out = []
 
+    def value(field):
+        # Nuxt payloads can store string values by index in the root array.
+        if isinstance(data, list) and type(field) is int and 0 <= field < len(data):
+            field = data[field]
+        return field if isinstance(field, str) else ""
+
     def walk(o):
         if isinstance(o, dict):
-            t = str(o.get("type") or "")
-            if t == "UrlHls" and isinstance(o.get("value"), str) and o["value"]:
-                out.append({"label": str(o.get("label") or ""), "value": o["value"]})
+            if value(o.get("type")) == "UrlHls":
+                url = value(o.get("value"))
+                if url.startswith(("https://", "http://")):
+                    out.append({"label": value(o.get("label")), "value": url})
                 return
             for v in o.values():
                 walk(v)
@@ -131,8 +138,7 @@ def extract_lines(html):
 
 
 def _og_title(html):
-    m = _OG_TITLE_RE.search(html or "")
-    return html_lib.unescape(m.group(1)).strip() if m else ""
+    return html_lib.unescape(_meta_content(html or "", r"""property=["']og:title""") or "")
 
 
 def extract_details(html, url):
@@ -148,17 +154,14 @@ def extract_details(html, url):
     segments = [p.strip() for p in og.split(",")] if og else []
 
     head = segments[0] if segments else ""
-    code = (head.split()[0].upper() if head.split() else slug.upper())
+    code = slug.removesuffix("-uncensored").upper() or (head.split()[0].upper() if head else "")
     title = " ".join(segments[2:]) if len(segments) > 2 else head
     title = title.replace("[无码破解]", "").strip()
     title = re.sub(rf"^{re.escape(code)}\s*", "", title).strip()
     title = re.sub(r"\s*-\s*(?:avsea\.one|avs.*)$", "", title).strip()
 
-    badges = []
-    if "-uncensored" in slug or "无码" in head or "无码" in title:
-        badges.append("无码破解")
-    if "中文字幕" in og:
-        badges.append("中文字幕")
+    from utils.versions import site_flags
+    badges = site_flags("avsea", slug, og)
 
     actress = segments[1] if len(segments) > 1 else ""
     genres = []
@@ -191,6 +194,8 @@ def fetch_avsea_movie(url):
     if not lines:
         raise MissAVError("未找到播放线路（页面改版）")
     details = extract_details(text, url)
+    from utils.versions import site_flags
+    details["badges"] = site_flags("avsea", url, _og_title(text) + " " + lines[0]["label"])
     img_m = _OG_IMAGE_RE.search(text)
     thumbnail = html_lib.unescape(img_m.group(1)) if img_m else ""
     return {"lines": lines, "details": details, "thumbnail": thumbnail,
@@ -215,20 +220,25 @@ def discover_avsea_variants(url):
     else:
         candidates.append(("uc", url))
         candidates.append(("raw", f"{AVSEA_BASE}/movies/{base_slug}"))
-    labels = {"raw": "原版", "uc": "无码破解"}
-    found = []
+    from utils.versions import site_flags
+    found, streams = [], set()
     for variant, candidate in candidates:
         page = _page(candidate)
         if page is None:
             continue
-        found.append((variant, candidate, labels[variant]))
+        lines = extract_lines(page)
+        if not lines or lines[0]["value"] in streams:
+            continue
+        streams.add(lines[0]["value"])
+        flags = site_flags("avsea", candidate, _og_title(page) + " " + lines[0]["label"])
+        found.append((variant, candidate, "·".join(flags) or "原版"))
     order = {"raw": 0, "uc": 1}
     found.sort(key=lambda item: order[item[0]])
     return found
 
 
 async def download_avsea(url, dest_path, *, hosts=DEFAULT_HOSTS,
-                         concurrency=8, progress=None, task_id=None):
+                         concurrency=8, progress=None, task_id=None, want_subtitle=False):
     """avsea 影片页 -> 线路提取 -> 复用通用 HLS 核心下载到 ``dest_path``。
 
     契约与 ``download_missav`` 一致（并发/进度/守卫全部复用）；线路取
@@ -241,8 +251,8 @@ async def download_avsea(url, dest_path, *, hosts=DEFAULT_HOSTS,
     referer = urlparse(url).hostname or AVSEA_HOST
     info = {"title": movie["details"].get("title") or movie["details"].get("code") or "",
             "thumbnail": movie.get("thumbnail") or ""}
-    logger.info("avsea download task=%s line=%s m3u8=%s",
-                task_id, line.get("label") or "1", line["value"][:80])
+    logger.info("avsea download task=%s", task_id)
     return await _download_hls_core(
         line["value"], dest_path, referer, info, movie["details"],
-        concurrency=concurrency, progress=progress, task_id=task_id)
+        concurrency=concurrency, progress=progress, task_id=task_id,
+        want_site_subtitle=want_subtitle, allow_catalog_subtitle=False)

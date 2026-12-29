@@ -67,13 +67,18 @@ async def main():
     """
     logger.info("bot main starting")
     await init_db_indexes()
+    from utils.func import db
+    from utils.task_history import initialize
+    try:
+        await asyncio.wait_for(initialize(db), timeout=10)
+    except asyncio.TimeoutError:
+        logger.warning("Task history startup timed out")
 
     initialized = False
 
     async def check_ready():
         if not initialized or not app.is_connected:
             return False
-        from utils.func import db
         return (await db.command("ping")).get("ok") == 1
 
     health = HealthServer(port=int(os.environ.get("PORT", "5000")), check_ready=check_ready)
@@ -98,8 +103,12 @@ async def main():
         logger.info("shutdown signal received")
     finally:
         initialized = False
-        await health.stop()
-        await stop_clients()
+        from plugins.tasks import drain_tasks
+        try:
+            await drain_tasks()
+        finally:
+            await health.stop()
+            await stop_clients()
 
 
 if __name__ == "__main__":

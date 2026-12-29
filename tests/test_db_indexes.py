@@ -114,3 +114,21 @@ def test_add_premium_user_does_not_create_indexes(func_module, monkeypatch):
     assert ok is True
     premium.update_one.assert_awaited_once()
     premium.create_index.assert_not_called()
+
+
+def test_metadata_singleflight_and_invalidation(func_module, tmp_path, monkeypatch):
+    path = tmp_path / "media"
+    path.write_bytes(b"a")
+    probe = AsyncMock(return_value={"width": 1280, "height": 720, "duration": 10})
+    monkeypatch.setattr(func_module, "_probe_video", probe)
+
+    async def run():
+        results = await asyncio.gather(*(func_module.get_video_metadata(path) for _ in range(30)))
+        results[0]["width"] = 0
+        assert (await func_module.get_video_metadata(path))["width"] == 1280
+        assert probe.await_count == 1
+        path.write_bytes(b"aa")
+        await func_module.get_video_metadata(path)
+        assert probe.await_count == 2
+
+    asyncio.run(run())

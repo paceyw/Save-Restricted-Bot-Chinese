@@ -13,6 +13,8 @@ BOT_MENU = [
     BotCommand("single", "🔖 单条提取"),
     BotCommand("merge", "🧩 合并多条链接为一条消息/相册"),
     BotCommand("tasks", "📋 查看任务队列状态和进度"),
+    BotCommand("history", "查看最近 24 小时任务（私聊）"),
+    BotCommand("retry", "重新搜索最近失败或中断的番号"),
     BotCommand("stop", "🛑 取消排队任务与未决卡片"),
     BotCommand("login", "🔑 登录机器人"),
     BotCommand("setbot", "🧸 添加处理文件的机器人"),
@@ -67,6 +69,8 @@ help_pages = [
         "• **/dl -sub <getav链接>** — 同上，并把 getav 中文字幕烧录进画面（约 40 分钟重编码，标志可在链接前后）\n"
         "• **/adl** — 提取音频\n"
         "• **/cancel** / **/stop** — 取消进行中的任务\n"
+        "• **/history** — 私聊查看最近 24 小时的 10 条任务\n"
+        "• **/retry** — 重新搜索最近失败或中断的番号，确认版本后再下载\n"
         "• **/tasks** — 查看任务队列状态和进度（含 /dl /adl，每 5 秒自动刷新）\n"
         "• **/batch**、**/single**、**/merge** 均可加自定义文字：`/merge 我的标题`（替换原消息文字）\n\n"
         "⚙️ **个性化**\n"

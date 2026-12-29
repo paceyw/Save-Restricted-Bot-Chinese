@@ -505,7 +505,39 @@ async def ensure_audio_track(file_path):
         return file_path
 
 
+_probe_cache = {}
+_probe_pending = {}
+
+
 async def get_video_metadata(file_path):
+    """Coalesce concurrent ffprobe calls and cache only successful immutable snapshots."""
+    try:
+        stat = os.stat(file_path)
+    except (OSError, TypeError, ValueError):
+        return await _probe_video(file_path)
+    key = (os.path.abspath(file_path), stat.st_ino, stat.st_size, stat.st_mtime_ns, stat.st_ctime_ns)
+    expiry, cached = _probe_cache.get(key, (0, None))
+    if cached and expiry > time.monotonic():
+        return cached.copy()
+    pending_key = (asyncio.get_running_loop(), key)
+
+    async def probe():
+        try:
+            result = await _probe_video(file_path)
+            if result["width"] > 1 and result["height"] > 1:
+                if len(_probe_cache) >= 128:
+                    _probe_cache.pop(next(iter(_probe_cache)))
+                _probe_cache[key] = (time.monotonic() + 60, result)
+            return result
+        finally:
+            _probe_pending.pop(pending_key, None)
+
+    if pending_key not in _probe_pending:
+        _probe_pending[pending_key] = asyncio.create_task(probe())
+    return (await asyncio.shield(_probe_pending[pending_key])).copy()
+
+
+async def _probe_video(file_path):
     default_values = {'width': 1, 'height': 1, 'duration': 1}
     try:
         process = await asyncio.create_subprocess_exec(

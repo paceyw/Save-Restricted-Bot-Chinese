@@ -195,7 +195,7 @@ def test_extract_getav_details_full():
     assert d["actresses"] == ["妃月るい"]        # deduped, blanks dropped
     assert d["actresses_cn"] == []               # v2: 无 zh overlay 时不产出中文名
     assert d["genres"] == ["肛交", "中出"]       # dict + str mix, deduped
-    assert d["badges"] == ["中文字幕"]           # zh subtitle track present
+    assert d["badges"] == []  # no embedded Chinese track
 
 
 def test_extract_getav_details_family_badges():
@@ -210,7 +210,7 @@ def test_extract_getav_details_family_badges():
     d = missav.extract_getav_details(details_movie(subtitles=[], uc=1),
                                      "https://getav.net/zh/videos/cjod-159",
                                      family="raw")
-    assert d["badges"] == ["无码"]
+    assert d["badges"] == []
 
 
 def test_extract_getav_details_prefers_zh_overlay():
@@ -270,7 +270,7 @@ def test_getav_details_feed_build_caption():
     assert "演员：#妃月るい" in cap       # v3：日文名直接进演员行
     assert "原名：" not in cap            # 原名行已按用户裁决移除
     assert "标签：#肛交 #中出" in cap
-    assert "类别：#中文字幕" in cap
+    assert "类别：#中文字幕" not in cap
 
 
 # ─── movie API fetch (fake HTTP layer) ─────────────────────────────────────────
@@ -807,6 +807,7 @@ def test_download_getav_burns_subtitle(monkeypatch, tmp_path):
     assert not os.path.exists(calls[0][1])          # temp subtitle cleaned up
     assert [p.name for p in tmp_path.iterdir()] == ["out.mp4"]
     assert meta["segments"] == 2
+    assert "中文字幕" in meta["details"]["badges"]
     assert ("burn", 0, 1) in events                  # burn stage surfaced
 
 
@@ -849,6 +850,7 @@ def test_download_getav_failed_burn_retries_plain(monkeypatch, tmp_path):
     meta = asyncio.run(missav.download_getav(
         "https://getav.net/zh/videos/cjod-159", str(dest), want_subtitle=True))
     assert calls == [("burn", calls[0][1]), ("remux", None)]
+    assert "中文字幕" not in meta["details"]["badges"]
     assert dest.exists() and meta["segments"] == 2
 
 
@@ -866,6 +868,7 @@ def test_download_getav_default_skips_subtitle(monkeypatch, tmp_path):
     meta = asyncio.run(missav.download_getav(
         "https://getav.net/zh/videos/cjod-159", str(dest)))
     assert calls == [("remux", None)]
+    assert "中文字幕" not in meta["details"]["badges"]
     assert dest.exists() and meta["segments"] == 2
 
 
@@ -956,3 +959,12 @@ def test_download_getav_pins_chosen_source(monkeypatch, tmp_path):
         source_url="https://static.worldstatic.com/cdn/a/index.txt"))
     assert dest.read_bytes() == parts[0]        # pinned playlist downloaded,
     # not the auto-best one (which would 404 and fail the whole download)
+
+
+def test_selected_source_only():
+    source = {"type": "uc_720p", "url": "https://cdn/example", "label": "無碼修正 中文字幕"}
+    assert missav.list_getav_sources([source])[0][2] == "无码修正·中文字幕 720p"
+    assert missav.getav_stream_flags("uc", source) == ["无码修正", "中文字幕"]
+    assert missav.getav_stream_flags("raw") == []
+    assert not missav.getav_has_zh_subtitle({"subtitles": [{"language": "zh"}]})
+    assert missav.getav_has_zh_subtitle({"subtitles": [dict(SUB_ZH, language="zh-Hant-TW")]})

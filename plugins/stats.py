@@ -32,11 +32,23 @@ async def status_handler(client, message):
         formatted_expiry = expiry_ist.strftime("%d-%b-%Y %I:%M:%S %p")
         premium_status = f"✅ 高级会员有效期至 {formatted_expiry} (IST)"
 
+    resources = ""
+    if user_id in OWNER_ID:
+        import asyncio
+        import psutil
+        from plugins.tasks import TASKS
+        active = sum(t["status"] == "running" for t in TASKS.values())
+        queued = sum(t["status"] == "queued" for t in TASKS.values())
+        rss = psutil.Process().memory_info().rss / 1024**2
+        cpu = await asyncio.to_thread(psutil.cpu_percent, 0.1)
+        resources = (f"\n运行 {active} · 等待 {queued} · 主进程内存 {rss:.0f} MiB"
+                     f"\n系统 CPU {cpu}% · 系统内存 {psutil.virtual_memory().percent}%")
+
     await message.reply_text(
         "**您当前的状态：**\n\n"
         f"**登录状态：** {'✅ 活跃' if session_active else '❌ 未激活'}\n"
         f"**自定义机器人：** {'✅ 已设置' if bot_active else '❌ 未设置'}\n"
-        f"**会员：** {premium_status}"
+        f"**会员：** {premium_status}{resources}"
     )
 
 

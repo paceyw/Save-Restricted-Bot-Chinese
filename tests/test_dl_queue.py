@@ -316,10 +316,9 @@ def test_pipeline_error_lands_in_result_not_worker(queue_env):
         msg = _FakeMessage("/dl https://example.com/video")
         task = tasks.create_task(42, "dl", 1, url="u", want_subtitle=False, message=msg)
         await tasks.enqueue_task(42, task)
-        deadline = asyncio.get_event_loop().time() + 5
-        while task["status"] != "done":
-            await asyncio.sleep(0.02)
-            assert asyncio.get_event_loop().time() < deadline
+        await asyncio.wait_for(tasks.USER_QUEUES[42].join(), timeout=5)
+        assert task["status"] == "failed"
+        assert not tasks.USER_WORKERS[42].done()
         assert "❌ 错误：boom" in task["result"]
 
     asyncio.run(scenario())
@@ -436,3 +435,24 @@ def test_worker_keeps_fifo_when_only_sub_tasks_queued(queue_env):
 
     asyncio.run(scenario())
     assert state["calls"] == ["sub-a", "sub-b"]
+
+
+def test_drain_interrupts_without_replay(queue_env, monkeypatch):
+    _, tasks, _ = queue_env
+
+    async def scenario():
+        started = asyncio.Event()
+
+        async def blocked(uid, task):
+            started.set()
+            await asyncio.Event().wait()
+
+        monkeypatch.setattr(tasks, "_dispatch_task", blocked)
+        job = tasks.create_task(42, "dl", 1, url="u")
+        assert await tasks.enqueue_task(42, job)
+        await asyncio.wait_for(started.wait(), timeout=1)
+        await tasks.drain_tasks(timeout=0.01)
+        assert job["status"] == "interrupted"
+        assert not await tasks.enqueue_task(42, tasks.create_task(42, "dl", 1, url="u"))
+
+    asyncio.run(scenario())

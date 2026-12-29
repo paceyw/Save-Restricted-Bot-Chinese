@@ -191,7 +191,7 @@ def mirror_candidates(url, hosts=DEFAULT_MIRRORS):
 
 # Longest tail first: "-uncensored-leak" must win over "-leak".
 _CN_SLUG_TAILS = ("chinese-subtitle", "ch-sub", "c")
-_UC_SLUG_TAILS = ("uncensored-leak", "uncensored", "leak")
+_UC_SLUG_TAILS = ("uncensored-leaked", "uncensored-leak", "uncensored", "leaked", "leak")
 
 
 def _strip_slug_tail(slug, tails):
@@ -450,16 +450,6 @@ def _panel_links(section):
 
 
 _CODE_FROM_SLUG = re.compile(r"^([a-z]{2,7})-?(\d{2,5})", re.IGNORECASE)
-_SLUG_BADGES = (
-    ("uncensored-leak", "无码破解"),
-    ("chinese-subtitle", "中文字幕"),
-    ("ch-sub", "中文字幕"),
-    ("uncensored-leaked", "无码流出"),
-    ("uncensored", "无码"),
-    ("leaked", "流出"),
-)
-
-
 GENRES_MAX = 6    # D4 拍板「抓主要标签」：类型 hashtag 截前 6 个
 _PANEL_DATE_RE = re.compile(r"\d{4}-\d{2}-\d{2}")
 
@@ -479,7 +469,7 @@ def extract_video_details(page_html, url):
 
     code = _panel_plain(_panel_section(page_html, "code"))
     # 变体页的面板 code 带版本尾巴（如 ROYD-159-UNCENSORED-LEAK）：剥到纯番号
-    code = re.sub(r"(?:-(?:uncensored-leak|chinese-subtitle|ch-sub|uncensored|leaked|leak))+$",
+    code = re.sub(r"(?:-(?:uncensored-leaked|uncensored-leak|chinese-subtitle|ch-sub|uncensored|leaked|leak|c))+$",
                   "", code, flags=re.IGNORECASE)
     details["code"] = code.upper() if code else ""
 
@@ -504,17 +494,8 @@ def extract_video_details(page_html, url):
     details["release_date"] = date_m.group(0) if date_m else ""
 
     slug = (parse_missav_url(url) or {}).get("slug", "") or ""
-    lowered = slug.lower()
-    badges = [label for token, label in _SLUG_BADGES if token in lowered]
-    # keep order but drop the weaker badge when a combined one covers it:
-    # "无码破解" (uncensored-leak) subsumes 无码/流出/无码流出,
-    # "无码流出" (uncensored-leaked) subsumes 无码/流出
-    if "无码破解" in badges:
-        badges = [b for b in badges if b not in ("无码", "流出", "无码流出")]
-    elif "无码流出" in badges:
-        badges = [b for b in badges if b not in ("无码", "流出")]
-        badges.append("无码流出")
-    details["badges"] = badges
+    from utils.versions import site_flags
+    details["badges"] = site_flags("missav", slug, og_title)
 
     if not details["code"]:
         m = _CODE_FROM_SLUG.match(slug)
@@ -565,7 +546,8 @@ def build_caption(details, max_len=1024):
         if isinstance(n, str))
     actresses = _uniq(t for t in (_hashtag(x) for x in actress_names) if t)
     from utils.versions import split_tags
-    content, versions = split_tags([*(details.get("genres") or []), *(details.get("badges") or [])])
+    content, _ = split_tags(details.get("genres") or [])
+    _, versions = split_tags(details.get("badges") or [])
     genres = _uniq(t for t in (_hashtag(x) for x in content) if t)
     badges = _uniq(t for t in (_hashtag(x) for x in versions) if t)
 
@@ -669,30 +651,21 @@ def select_variant_uri(playlist):
 
 
 def select_subtitle_media(playlist):
-    """Best EXT-X-MEDIA subtitle track URI from a master playlist, or None.
-
-    Preference: a zh/chinese-named track > the default=YES track > the
-    first track. Entries without a URI are skipped.
-    """
-    entries = [
-        media for media in (playlist.media or [])
-        if str(getattr(media, "type", "") or "").upper() == "SUBTITLES"
-        and getattr(media, "uri", None)
-    ]
-    if not entries:
-        return None
-
-    def _is_zh(media):
-        text = f"{getattr(media, 'name', '') or ''} {getattr(media, 'language', '') or ''}".lower()
-        return "zh" in text or "chinese" in text or "中文" in text
-
-    for media in entries:
-        if _is_zh(media):
-            return media.uri
-    for media in entries:
-        if str(getattr(media, "default", "") or "").upper() == "YES":
-            return media.uri
-    return entries[0].uri
+    """Only Chinese tracks belonging to the selected video variant qualify."""
+    from utils.versions import chinese_rank
+    uri = select_variant_uri(playlist)
+    group = next((getattr(v.stream_info, "subtitles", None)
+                  for v in playlist.playlists or [] if v.uri == uri), None)
+    tracks = []
+    for m in playlist.media or []:
+        if str(m.type).upper() != "SUBTITLES" or not m.uri:
+            continue
+        if group and m.group_id != group:
+            continue
+        rank = chinese_rank(m.language, m.name)
+        if rank:
+            tracks.append((rank, m.uri))
+    return max(tracks, key=lambda t: t[0])[1] if tracks else None
 
 
 def playlist_encryption(playlist):
@@ -853,7 +826,14 @@ class _BufferedResponse:
         self.content = raw
         self.url = url
         self.headers = headers or {}
-        self.text = raw.decode("utf-8", errors="replace")
+        self._text = None
+
+    @property
+    def text(self):
+        # Segment bodies are binary. Only pages and playlists need decoding.
+        if self._text is None:
+            self._text = self.content.decode("utf-8", errors="replace")
+        return self._text
 
 
 def _http_get(url, headers=None, timeout=PAGE_TIMEOUT, max_bytes=PAGE_MAX_BYTES):
@@ -1047,14 +1027,6 @@ def fetch_video_page(url, hosts=DEFAULT_MIRRORS):
 # ─── sister-version probing (issue #17) ────────────────────────────────────────
 
 _MISSAV_VARIANT_ORDER = {"raw": 0, "cn": 1, "uc": 2, "uc-cn": 3}
-_MISSAV_VARIANT_LABELS = {
-    "raw": "原版",
-    "cn": "中文字幕",
-    "uc": "无码破解",
-    "uc-cn": "无码破解·中文字幕",
-}
-
-
 def _m3u8_stream_key(m3u8_url):
     """Stream fingerprint: the surrit per-video UUID path segment when
     present, else the full URL."""
@@ -1066,7 +1038,7 @@ def _m3u8_stream_key(m3u8_url):
     return (m3u8_url or "").strip()
 
 
-def _probe_missav_page(url):
+def _probe_missav_page(url, labels=None):
     """One lightweight GET: (valid, m3u8_url) for a missav video page.
 
     Same Chrome UA as :func:`fetch_video_page`, same page-shaped guard;
@@ -1093,6 +1065,8 @@ def _probe_missav_page(url):
         return False, None
     if not _is_video_page(text):
         return False, None
+    if labels is not None:
+        labels.extend(extract_video_details(text, url)["badges"])
     return True, extract_m3u8_url(text)
 
 
@@ -1111,23 +1085,23 @@ async def discover_missav_variants(url, hosts=DEFAULT_MIRRORS):
     candidates = missav_variant_candidates(url, hosts)
     if not candidates:
         return []
+    labels = [[] for _ in candidates]
     probes = await asyncio.gather(*(
-        asyncio.to_thread(_probe_missav_page, candidate) for _, candidate in candidates
+        asyncio.to_thread(_probe_missav_page, candidate, flags)
+        for (_, candidate), flags in zip(candidates, labels)
     ))
-    base_ok, base_m3u8 = probes[0]          # first candidate = the page itself
-    base_key = _m3u8_stream_key(base_m3u8) if base_ok and base_m3u8 else None
-    base_variant = candidates[0][0]
-    found = []
-    for (variant, candidate), (ok, m3u8) in zip(candidates, probes):
-        if not ok:
+    if not probes[0][0] or not probes[0][1]:
+        return [(*candidates[0], "版本待确认")]
+    found, seen = [], set()
+    for (variant, candidate), (ok, stream), flags in zip(candidates, probes, labels):
+        if not ok or not stream:
             continue
-        if variant != base_variant and _m3u8_stream_key(m3u8) == base_key:
-            logger.info("missav variant %s is a phantom alias (same stream)", candidate)
+        fingerprint = _m3u8_stream_key(stream)
+        if fingerprint and fingerprint in seen:
             continue
-        found.append((variant, candidate, _MISSAV_VARIANT_LABELS[variant]))
-    if not found:
-        variant, candidate = candidates[0]
-        return [(variant, candidate, _MISSAV_VARIANT_LABELS[variant])]
+        seen.add(fingerprint)
+        label = "·".join(flags) or ("原版" if variant == "raw" else "版本待确认")
+        found.append((variant, candidate, label))
     found.sort(key=lambda item: _MISSAV_VARIANT_ORDER[item[0]])
     return found
 
@@ -1275,6 +1249,16 @@ _GETAV_FAMILY_LABELS = {"cn": "中文字幕版", "uc": "无码版", "raw": "原�
 _GETAV_TYPE_RE = re.compile(r"^(?P<fam>[a-z0-9]+)_(?P<res>\d{3,4})p$", re.IGNORECASE)
 
 
+def getav_stream_flags(family, source=None):
+    """Only stream-level labels may refine a family. Movie-level UC is availability."""
+    from utils.versions import reconcile, site_flags
+    flags = {"uc": ["无码"], "cn": ["中文字幕"]}.get(family, [])
+    if source:
+        label = " ".join(str(source.get(k) or "") for k in ("label", "name"))
+        flags += site_flags("getav", "", label)
+    return reconcile(flags)
+
+
 def _getav_source_rank(source):
     """Sort key: family (cn > uc > raw), then resolution, then priority.
 
@@ -1282,7 +1266,7 @@ def _getav_source_rank(source):
     site's own player groups sources the same way and ranks uc above raw
     (live 2026-08-16). Unknown families still rank by resolution/priority.
     """
-    stype = (source.get("type") or "").lower()
+    stype = str(source.get("type") or "").lower()
     m = _GETAV_TYPE_RE.match(stype)
     fam = _GETAV_FAMILY_RANK.get(m.group("fam"), 0) if m else 0
     res = int(m.group("res")) if m else 0
@@ -1309,7 +1293,7 @@ def select_getav_source(video_sources):
             best = source
     if not best:
         return None, None
-    stype = (best.get("type") or "").lower()
+    stype = str(best.get("type") or "").lower()
     m = _GETAV_TYPE_RE.match(stype)
     return best["url"], (m.group("fam") if m else None)
 
@@ -1329,11 +1313,15 @@ def list_getav_sources(video_sources):
     entries.sort(key=_getav_source_rank, reverse=True)
     listed = []
     for source in entries:
-        stype = (source.get("type") or "").lower()
+        stype = str(source.get("type") or "").lower()
         m = _GETAV_TYPE_RE.match(stype)
         if m:
             fam = m.group("fam")
-            label = f"{_GETAV_FAMILY_LABELS.get(fam, fam)} {m.group('res')}p"
+            flags = getav_stream_flags(fam, source)
+            name = _GETAV_FAMILY_LABELS.get(fam, fam)
+            if flags != getav_stream_flags(fam):
+                name = "·".join(flags) or "版本待确认"
+            label = f"{name} {m.group('res')}p"
         else:
             fam = None
             label = stype or "其他版本"
@@ -1345,7 +1333,7 @@ def _getav_family_by_url(video_sources, url):
     """Family of a pinned source URL ('cn'/'uc'/'raw'/None)."""
     for source in video_sources:
         if isinstance(source, dict) and source.get("url") == url:
-            m = _GETAV_TYPE_RE.match((source.get("type") or "").lower())
+            m = _GETAV_TYPE_RE.match(str(source.get("type") or "").lower())
             return m.group("fam") if m else None
     return None
 
@@ -1371,15 +1359,10 @@ def getav_has_zh_subtitle(data):
     """getav 影片 JSON 是否带中文外挂字幕（语言码 zh*）。"""
     if not isinstance(data, dict):
         return False
-    subs = data.get("subtitles")
-    return isinstance(subs, list) and any(
-        isinstance(s, dict) and str(s.get("language") or "").lower().startswith("zh")
-        for s in subs
-    )
+    return select_getav_subtitle(data) is not None
 
 
-
-def extract_getav_details(data, url, family=None):
+def extract_getav_details(data, url, family=None, source=None):
     """Movie JSON -> caption ingredients (details dict v2 契约字段表).
 
     ``family`` is the chosen source family ('cn'/'uc'/'raw'/None) and
@@ -1436,12 +1419,7 @@ def extract_getav_details(data, url, family=None):
                 seen.append(name)
         details["genres"] = seen
 
-    badges = []
-    if family == "cn" or getav_has_zh_subtitle(data):
-        badges.append("中文字幕")
-    if family == "uc" or data.get("uc") == 1:
-        badges.append("无码")
-    details["badges"] = badges
+    details["badges"] = getav_stream_flags(family, source)
     return details
 
 
@@ -1562,11 +1540,22 @@ def _escape_filter_path(path):
 
 
 def _burn_threads():
-    """Encode threads: explicit FFMPEG_BURN_THREADS wins, else leave one core
-    for the bot itself (clamped 2..8, pre-config behavior)."""
+    """Respect explicit configuration, CPU affinity and cgroup v2 quotas."""
     if FFMPEG_BURN_THREADS > 0:
         return FFMPEG_BURN_THREADS
-    return max(2, min(8, (os.cpu_count() or 3) - 1))
+    cores = os.cpu_count() or 2
+    try:
+        cores = min(cores, len(os.sched_getaffinity(0)))
+    except (AttributeError, OSError):
+        pass
+    try:
+        with open("/sys/fs/cgroup/cpu.max", encoding="ascii") as f:
+            quota, period = f.read().split()
+        if quota != "max":
+            cores = min(cores, int(quota) // int(period))
+    except (OSError, ValueError, ZeroDivisionError):
+        pass
+    return max(1, min(8, (cores - 1) // max(1, BURN_CONCURRENCY)))
 
 
 # Independent budget for the libx264 re-encode: MISSAV_MAX_JOBS bounds the
@@ -1662,7 +1651,6 @@ async def burn_subtitles_to_mp4(src, dst, subtitle_path, task_id=None):
     )
 
 
-_GETAV_SUB_LANG_RANK = {"zh": 3, "zh-hans": 3, "zhtw": 2, "zh-hant": 2}
 
 
 def select_getav_subtitle(data):
@@ -1676,19 +1664,24 @@ def select_getav_subtitle(data):
     if not isinstance(subs, list):
         return None
     best = None
+    from utils.versions import chinese_rank
     best_key = None
     for sub in subs:
         if not isinstance(sub, dict):
             continue
         lang = str(sub.get("language") or "").lower()
-        rank = _GETAV_SUB_LANG_RANK.get(lang)
-        if rank is None:
+        rank = chinese_rank(lang, sub.get("name"))
+        if not rank:
             continue
         fmt = str(sub.get("format") or "").lower()
         if fmt not in ("vtt", "srt"):
             continue
         url = sub.get("filePath")
-        if not isinstance(url, str) or urlparse(url).scheme not in ("http", "https"):
+        try:
+            parsed = urlparse(url) if isinstance(url, str) else None
+            if not parsed or parsed.scheme not in ("http", "https") or not parsed.hostname:
+                continue
+        except ValueError:
             continue
         try:
             quality = int(sub.get("qualityScore") or 0)
@@ -2027,7 +2020,7 @@ async def _download_one_segment(index, seg_url, temp_dir, key, iv_factory,
 
 async def _download_hls_core(m3u8_url, dest_path, referer_host, info, details,
                              concurrency=SEGMENT_CONCURRENCY, progress=None,
-                             subtitle_path=None, want_site_subtitle=False,
+                             subtitle_path=None, want_site_subtitle=False, allow_catalog_subtitle=True,
                              task_id=None):
     """Shared missav/getav tail: m3u8 -> guarded segments -> merged mp4.
 
@@ -2069,12 +2062,12 @@ async def _download_hls_core(m3u8_url, dest_path, referer_host, info, details,
         m3u8_url, headers, pinned_domain
     )
     subtitle_track_path = None
-    if subtitle_path is None and want_site_subtitle:
+    if subtitle_path is None and want_site_subtitle and not any("字幕" in flag for flag in (details or {}).get("badges", [])):
         if subtitle_uri:
             subtitle_track_path = await _fetch_subtitle_track(
                 subtitle_uri, headers, pinned_domain, dest_dir
             )
-        if subtitle_track_path is None:
+        if subtitle_track_path is None and allow_catalog_subtitle:
             # no (usable) HLS track: try the official getav VTT by code
             code = (details or {}).get("code") or ""
             if code:
@@ -2136,36 +2129,30 @@ async def _download_hls_core(m3u8_url, dest_path, referer_host, info, details,
                         "源站内容已变更，中止")
                 results.extend([None] * (new_total - total))
                 total = new_total
-            missing = [i for i in range(total) if results[i] is None]
-            if not missing:
+            remaining = results.count(None)
+            if not remaining:
                 break
-
-            failures = []
-            done = total - len(missing)
-            queue = asyncio.Queue()
-            for i in missing:
-                queue.put_nowait((i, seg_urls[i]))
+            missing = (i for i, path in enumerate(results) if path is None)
+            failed_index = None
+            done = total - remaining
 
             async def _worker():
-                nonlocal done
-                while True:
-                    try:
-                        i, seg_url = queue.get_nowait()
-                    except asyncio.QueueEmpty:
-                        return
+                nonlocal done, failed_index
+                for i in missing:
+                    seg_url = seg_urls[i]
                     try:
                         results[i] = await _download_one_segment(
                             i, seg_url, temp_dir, key_bytes, iv_factory,
                             headers, pinned_domain, budget,
                         )
-                    except _SegmentStale as e:
-                        failures.append((i, e))
+                    except _SegmentStale:
+                        failed_index = i
                         continue
                     done += 1
                     await _report(done, total, "segments")
 
             workers = [asyncio.create_task(_worker())
-                       for _ in range(max(1, concurrency))]
+                       for _ in range(min(remaining, max(1, concurrency)))]
             try:
                 await asyncio.gather(*workers)
             except BaseException:
@@ -2174,10 +2161,10 @@ async def _download_hls_core(m3u8_url, dest_path, referer_host, info, details,
                 await asyncio.gather(*workers, return_exceptions=True)
                 raise
 
-            if not failures:
+            if failed_index is None:
                 break
             if stale_refreshes >= MAX_PLAYLIST_REFRESH:
-                idx = failures[0][0]
+                idx = failed_index
                 raise MissAVError(
                     f"片段 {idx} 刷新播放列表后仍 404（源站分片缺失或清单已整体过期），"
                     f"已刷新 {stale_refreshes} 次")
@@ -2185,7 +2172,7 @@ async def _download_hls_core(m3u8_url, dest_path, referer_host, info, details,
             # 分钟级 404 窗口（worldstatic brownout）需要真实间隔，
             # 否则 3 轮刷新几秒内连发毫无意义
             await asyncio.sleep(min(30 * stale_refreshes, 90))
-            await _report(total - len(failures), total, "refresh")
+            await _report(done, total, "refresh")
 
             playlist, playlist_url, master_url, subtitle_uri = await _resolve_media_playlist(
                 m3u8_url, headers, pinned_domain
@@ -2251,6 +2238,11 @@ async def _download_hls_core(m3u8_url, dest_path, referer_host, info, details,
                     await mux_subtitles_to_mp4(concat_list, dest_path, burn_sub)
                 else:
                     await burn_subtitles_to_mp4(concat_list, dest_path, burn_sub, task_id=task_id)
+                if details is not None:
+                    flags = details.setdefault("badges", [])
+                    label = "中文软字幕" if soft else "中文字幕"
+                    if label not in flags:
+                        flags.append(label)
             except MissAVError:
                 # a broken subtitle/font must never lose the video itself
                 logger.warning("字幕处理失败，回退无字幕封装", exc_info=True)
@@ -2353,8 +2345,14 @@ async def download_getav(url, dest_path, *, hosts=GETAV_DEFAULT_MIRRORS,
 
     sources = data.get("videoSources") or []
     if source_url:
-        # user picked a version on the /dl selection card: honour it
-        # verbatim (family still derived for badges/subtitle decisions)
+        # Refresh expiring query parameters only for a unique matching stream.
+        available = [entry[0] for entry in list_getav_sources(sources)]
+        if source_url not in available:
+            key = urlparse(source_url)._replace(query="", fragment="")
+            matches = [u for u in available if urlparse(u)._replace(query="", fragment="") == key]
+            if len(matches) != 1:
+                raise MissAVError("所选播放源已变更，请重新选择版本")
+            source_url = matches[0]
         family = _getav_family_by_url(sources, source_url)
     else:
         source_url, family = select_getav_source(sources)
@@ -2367,7 +2365,9 @@ async def download_getav(url, dest_path, *, hosts=GETAV_DEFAULT_MIRRORS,
 
     subtitle_path = None
     sub_entry = None
-    if want_subtitle and family != "cn":
+    selected = next((s for s in sources if isinstance(s, dict) and s.get("url") == source_url), None)
+    details = extract_getav_details(data, url, family, selected)
+    if want_subtitle and not any("字幕" in flag for flag in details["badges"]):
         sub_entry = select_getav_subtitle(data)
     if sub_entry:
         # pin subtitles to the video CDN's registered domain (same rule
@@ -2380,7 +2380,7 @@ async def download_getav(url, dest_path, *, hosts=GETAV_DEFAULT_MIRRORS,
     try:
         return await _download_hls_core(
             source_url, dest_path, host, info,
-            extract_getav_details(data, url, family),
+            details,
             concurrency=concurrency, progress=progress,
             subtitle_path=subtitle_path,
             task_id=task_id,

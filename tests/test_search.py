@@ -687,7 +687,7 @@ def _search_getav_dl_setup(ytdl, monkeypatch, gav_data):
 def test_search_getav_dl_asks_burn_when_zh_sub_detected(ytdl, monkeypatch):
     state = _queue_state(monkeypatch)
     gav_data = {"videoSources": [{"type": "raw_1080p", "url": "https://cdn/raw"}],
-                "subtitles": [{"language": "zh"}]}
+                "subtitles": [{"language": "zh", "format": "vtt", "filePath": "https://cdn/sub.vtt"}]}
     prompt = _search_getav_dl_setup(ytdl, monkeypatch, gav_data)
     assert "检测到外挂字幕" in prompt["card"].text
     assert "getav 官方中文字幕" in prompt["card"].text
@@ -706,7 +706,7 @@ def test_search_getav_dl_asks_burn_when_zh_sub_detected(ytdl, monkeypatch):
 def test_search_getav_dl_no_burn_enqueues_plain(ytdl, monkeypatch):
     state = _queue_state(monkeypatch)
     gav_data = {"videoSources": [{"type": "raw_1080p", "url": "https://cdn/raw"}],
-                "subtitles": [{"language": "zh"}]}
+                "subtitles": [{"language": "zh", "format": "vtt", "filePath": "https://cdn/sub.vtt"}]}
     prompt = _search_getav_dl_setup(ytdl, monkeypatch, gav_data)
     burn = _FakeQuery(42, f"srchburn:{prompt['token']}:no", _BURN_RE)
     asyncio.run(ytdl.search_burn_callback(None, burn))
@@ -717,7 +717,7 @@ def test_search_getav_toggle_on_skips_ask(ytdl, monkeypatch):
     """开关已表态（开）→ 不询问，直接烧录入队。"""
     state = _queue_state(monkeypatch)
     gav_data = {"videoSources": [{"type": "raw_1080p", "url": "https://cdn/raw"}],
-                "subtitles": [{"language": "zh"}]}
+                "subtitles": [{"language": "zh", "format": "vtt", "filePath": "https://cdn/sub.vtt"}]}
     monkeypatch.setattr(ytdl, "_missav_search", lambda code, hosts: ([], None))
     monkeypatch.setattr(ytdl, "_getav_search",
                         lambda code, hosts: ([_gav_result()], None))
@@ -744,7 +744,7 @@ def test_search_getav_multi_version_burn_yes_passes_flag(ytdl, monkeypatch):
     state = _queue_state(monkeypatch)
     gav_data = {"videoSources": [{"type": "raw_1080p", "url": "https://cdn/raw"},
                                  {"type": "cn_1080p", "url": "https://cdn/cn"}],
-                "subtitles": [{"language": "zh"}]}
+                "subtitles": [{"language": "zh", "format": "vtt", "filePath": "https://cdn/sub.vtt"}]}
     prompt = _search_getav_dl_setup(ytdl, monkeypatch, gav_data)
     burn = _FakeQuery(42, f"srchburn:{prompt['token']}:yes", _BURN_RE)
     asyncio.run(ytdl.search_burn_callback(None, burn))
@@ -811,3 +811,17 @@ def test_search_missav_probe_miss_routes_directly(ytdl, monkeypatch):
                      _re.compile(r"^srchact:([0-9a-f]+):(dl|back|sub)$"))
     asyncio.run(ytdl.search_action_callback(None, act))
     assert [t["want_subtitle"] for t in state["created"]] == [False]
+
+
+def test_search_isolates_failure_and_prefers_exact(ytdl, monkeypatch):
+    def failed(*args):
+        raise TimeoutError
+
+    monkeypatch.setattr(ytdl, "_missav_search", failed)
+    monkeypatch.setattr(ytdl, "_getav_search", lambda *args: ([
+        {"href": "https://getav.net/zh/videos/abc-1234"},
+        {"href": "https://getav.net/zh/videos/abc-123"},
+    ], None))
+    rows, error = ytdl._search_both("ABC-123", (), ())
+    assert not error
+    assert rows == [{"href": "https://getav.net/zh/videos/abc-123"}]

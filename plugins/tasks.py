@@ -2,6 +2,7 @@
 # Copyright (c) 2025 Save Restricted Bot Chinese contributors.
 import asyncio
 import logging
+import os
 import re
 import secrets
 import time
@@ -18,6 +19,7 @@ from utils.func import (
     cleanup_task_downloads, disk_free_ok,
 )
 from utils.ratelimit import RateLimiter
+from utils.task_history import record
 from plugins import fetch as fetch_module
 from plugins.fetch import (
     get_ubot, get_uclient, get_msg, resolve_linked_chat, _client_lock,
@@ -56,6 +58,26 @@ TASKS = {}            # task_id -> task dict
 _TASK_SEQ = 0         # monotonic counter for unique task IDs
 USER_QUEUES = {}      # uid -> asyncio.Queue
 USER_WORKERS = {}     # uid -> asyncio.Task (persistent worker coroutine)
+_stopping = False
+_download_slots = asyncio.Semaphore(max(1, int(os.getenv("MAX_DOWNLOAD_TASKS", "4"))))
+
+
+async def drain_tasks(timeout=15):
+    """Stop intake and give existing work a bounded window before disconnect."""
+    global _stopping
+    _stopping = True
+    joins = [q.join() for q in list(USER_QUEUES.values())]
+    try:
+        await asyncio.wait_for(asyncio.gather(*joins), timeout=timeout)
+    except asyncio.TimeoutError:
+        logger.info("Shutdown deadline reached, unfinished jobs will be interrupted")
+    workers = list(USER_WORKERS.values())
+    for worker in workers:
+        worker.cancel()
+    if workers:
+        await asyncio.wait(workers, timeout=3)
+
+
 _MAX_QUEUE = 3        # max queued tasks per user
 
 # fixed directory file_name problems
@@ -154,12 +176,17 @@ async def enqueue_task(uid, task):
     _ensure_sweeper()
     async with _client_lock(uid):
         queue = USER_QUEUES.get(uid)
-        if queue is not None and queue.qsize() >= _MAX_QUEUE:
+        if _stopping or (queue is not None and queue.qsize() >= _MAX_QUEUE):
             TASKS.pop(task.get('id'), None)
             return False
         if queue is None:
             queue = USER_QUEUES[uid] = asyncio.Queue()
             USER_WORKERS[uid] = asyncio.create_task(_task_worker(uid))
+        await record(task)
+        if _stopping:
+            task["status"] = "interrupted"
+            await record(task)
+            return False
         await queue.put(task)
         return True
 
@@ -180,6 +207,7 @@ async def _task_worker(uid):
             task['status'] = 'cancelled'
             task['result'] = '已取消。'
             task['finished_at'] = time.time()
+            await record(task)
             _prune_task_history(uid)
             queue.task_done()
             continue
@@ -195,16 +223,28 @@ async def _task_worker(uid):
                 '请稍后重试或联系管理员清理'
             )
             task['finished_at'] = time.time()
+            await record(task)
             _prune_task_history(uid)
             queue.task_done()
             continue
-        task['status'] = 'running'
         try:
-            await _dispatch_task(uid, task)
+            if task["type"] in ("dl", "adl"):
+                async with _download_slots:
+                    if task.get("cancel_requested"):
+                        task["status"] = "cancelled"
+                        task["result"] = "已取消。"
+                        continue
+                    if not disk_free_ok()[0]:
+                        task["status"] = "failed"
+                        task["result"] = "❌ 服务器磁盘空间不足。"
+                        continue
+                    await _start_task(uid, task)
+            else:
+                await _start_task(uid, task)
             if task['status'] == 'running':
-                task['status'] = 'done'
+                task['status'] = 'failed' if task.get('result', '').startswith('❌') else 'done'
         except asyncio.CancelledError:
-            task['status'] = 'cancelled'
+            task['status'] = 'interrupted' if _stopping else 'cancelled'
             raise
         except Exception as e:
             task['status'] = 'failed'
@@ -217,7 +257,16 @@ async def _task_worker(uid):
             # the task-scoped scratch dir goes away with the task — success,
             # failure, cancellation and crash paths alike.
             cleanup_task_downloads(task['id'])
-            queue.task_done()
+            try:
+                await record(task)
+            finally:
+                queue.task_done()
+
+async def _start_task(uid, task):
+    task["status"] = "running"
+    await record(task)
+    await _dispatch_task(uid, task)
+
 
 async def _dispatch_task(uid, task):
     """Snapshot settings when execution starts, then route the task.

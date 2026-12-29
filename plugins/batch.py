@@ -110,6 +110,41 @@ async def cancel_cmd(c, m):
     else:
         await m.reply_text('没有正在进行的任务。')
 
+@main_bot.on_message(filters.command("history"))
+async def history_cmd(c, m):
+    if not m.from_user or m.chat.id != m.from_user.id:
+        return
+    from utils.task_history import recent
+    rows = await recent(m.from_user.id)
+    if rows is None:
+        await m.reply_text("历史记录暂不可用，请使用 /tasks 查看当前任务。")
+        return
+    states = {"failed": "失败", "interrupted": "中断", "done": "完成",
+              "cancelled": "已取消", "queued": "排队中", "running": "执行中"}
+    lines = ["最近 24 小时任务（最多 10 条，时间为 UTC）"]
+    for row in rows:
+        stamp = time.strftime("%m-%d %H:%M", time.gmtime(row["created_at"]))
+        lines.append(f"{stamp} {row['type']} {row.get('code', '')} {states.get(row['status'], '未知')}")
+    if any(r.get("code") and r["status"] in ("failed", "interrupted") for r in rows):
+        lines.append("/retry 重新搜索最近失败或中断的番号，请核对版本及已发送内容。")
+    await m.reply_text("\n".join(lines) if rows else "最近 24 小时没有任务。")
+
+
+@main_bot.on_message(filters.command("retry"))
+async def retry_cmd(c, m):
+    if not m.from_user or m.chat.id != m.from_user.id:
+        return
+    from utils.task_history import recent
+    rows = await recent(m.from_user.id)
+    code = next((r["code"] for r in rows or [] if r.get("code")
+                 and r["status"] in ("failed", "interrupted")), None)
+    if not code:
+        await m.reply_text("没有可重新搜索的记录，请重新发送链接。" if rows is not None else "历史记录暂不可用。")
+        return
+    from plugins.ytdl import start_missav_search
+    await start_missav_search(m, code)
+
+
 @main_bot.on_message(filters.command('tasks'))
 async def tasks_cmd(c, m):
     uid = m.from_user.id

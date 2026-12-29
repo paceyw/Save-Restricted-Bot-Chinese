@@ -55,7 +55,6 @@ _hashtag,
     list_getav_sources,
     mirror_candidates,
     missav_base_slug,
-    missav_slug_family,
     parse_missav_url,
     getav_has_zh_subtitle,
     probe_missav_subtitle,
@@ -382,7 +381,7 @@ async def dl_handler(client, message):
         await message.reply_text(
             "**用法：** `/dl <video-link>`\n"
             "X/Twitter：`/dl https://x.com/<用户>/status/<推文ID>`（多视频推文逐个发送）\n"
-            "中文字幕烧录：`/dl -sub <getav或missav链接>`（需完整重编码，耗时较长）\n"
+            "中文字幕烧录：`/dl -sub <getav、missav 或 avsea 链接>`（需完整重编码，耗时较长）\n"
             "番号搜索：`/search SSIS-405`，或直接发送番号文本\n\n"
             "请提供有效的视频链接！")
         return
@@ -484,7 +483,7 @@ async def _send_version_card(message, uid, url, want_subtitle, versions):
             callback_data=f'gav:{token}:{i}')]
         for i, (_src_url, _fam, label) in enumerate(versions)
     ]
-    sub_note = '\n-sub 将烧录中文字幕（cn 版本自带字幕不重复烧录）' if want_subtitle else ''
+    sub_note = '\n-sub 将处理中文字幕（已有字幕不重复处理）' if want_subtitle else ''
     await message.reply_text(
         '🎬 **检测到多个版本，请选择要下载的版本：**\n'
         '（⭐ 为自动推荐的默认版本；'
@@ -593,7 +592,7 @@ async def _send_missav_card(message, uid, url, want_subtitle, variants):
         for i, (_variant, _vurl, label) in enumerate(ordered)
     ]
     buttons.append([InlineKeyboardButton('⏬ 全部下载', callback_data=f'mav:{token}:all')])
-    sub_note = '\n-sub 将烧录中文字幕（cn 版本自带字幕不重复烧录）' if want_subtitle else ''
+    sub_note = '\n-sub 将处理中文字幕（已有字幕不重复处理）' if want_subtitle else ''
     await message.reply_text(
         '🎬 **检测到多个版本，请选择要下载的版本：**\n'
         '（⭐ 为自动推荐的默认版本；'
@@ -763,21 +762,17 @@ _GETAV_SEARCH_ANCHOR_RE = re.compile(
     r'<a[^>]+href="([^"]*/videos/([a-z0-9][a-z0-9-]*))"[^>]*>(.*?)</a>', re.S | re.I)
 
 
-def _result_badges(slug):
-    """搜索结果徽章：无码破解·中文字幕（叠加），与版本卡片命名一致。"""
-    lowered = (slug or "").lower()
-    badges = []
-    if any(t in lowered for t in ("uncensored-leak", "uncensored", "leak")):
-        badges.append("无码破解")
-    if "chinese-subtitle" in lowered or "ch-sub" in lowered:
-        badges.append("中文字幕")
-    if not badges:
-        family = missav_slug_family(lowered)
-        if family == "cn":
-            badges.append("中文字幕")
-        elif family == "uc":
-            badges.append("无码破解")
-    return "·".join(badges)
+def _search_title(body, fallback):
+    text = re.sub(r"\s+", " ", _SEARCH_TAG_RE.sub(" ", body)).strip()
+    attrs = re.findall(r"""(?:\s)(?:alt|title|aria-label|data-badge)\s*=\s*(["'])(.*?)\1""", body, re.I)
+    labels = [html_unescape(value).strip() for _, value in attrs if value.strip()]
+    title = html_unescape(text) or next(iter(labels), fallback)
+    return title, " ".join([title, *labels])
+
+
+def _result_badges(slug, title="", site="missav"):
+    from utils.versions import site_flags
+    return "·".join(site_flags(site, slug, title))
 
 
 def _parse_missav_search_html(html, base=None, hosts=None, limit=10):
@@ -802,11 +797,8 @@ def _parse_missav_search_html(html, base=None, hosts=None, limit=10):
         if slug in seen:
             continue
         seen.add(slug)
-        title = re.sub(r"\s+", " ", _SEARCH_TAG_RE.sub(" ", body)).strip()
+        title, evidence = _search_title(body, missav_base_slug(slug).upper())
         img = _SEARCH_IMG_RE.search(body)
-        if not title:
-            title = html_unescape(img.group(2)) if img else ""
-        title = html_unescape(title) if title else missav_base_slug(slug).upper()
         thumb = ""
         if img:
             thumb = img.group(2).strip()
@@ -816,7 +808,7 @@ def _parse_missav_search_html(html, base=None, hosts=None, limit=10):
             "title": title,
             "href": href,
             "thumb": thumb,
-            "badges": _result_badges(slug),
+            "badges": _result_badges(slug, evidence, "missav"),
         })
         if len(out) >= limit:
             break
@@ -846,17 +838,19 @@ def _getav_search(code, hosts):
             continue
         if resp.status_code != 200:
             continue
-        results = []
+        results, seen = [], set()
         for m in _GETAV_SEARCH_ANCHOR_RE.finditer(text):
-            href, slug = m.group(1), m.group(2).lower()
-            title = re.sub(r"\s+", " ", _SEARCH_TAG_RE.sub(" ", m.group(3))).strip()
-            title = html_unescape(title) if title else slug.upper()
+            slug = m.group(2).lower()
+            if slug in seen:
+                continue
+            seen.add(slug)
+            title, evidence = _search_title(m.group(3), slug.upper())
             img = _SEARCH_IMG_RE.search(m.group(3))
             results.append({
                 "title": title[:120],
                 "href": f"https://{host}/zh/videos/{slug}",
                 "thumb": img.group(2).strip() if img else "",
-                "badges": _result_badges(slug),
+                "badges": _result_badges(slug, evidence, "getav"),
                 "source": "getav",
             })
             if len(results) >= 10:
@@ -869,7 +863,6 @@ def _getav_search(code, hosts):
     return [], None
 
 
-AVSEA_HOST = "avsea.site"   # 无码+中文字幕搜索源（missav 同引擎克隆）
 
 
 def _avsea_search(code, hosts=(AVSEA_HOST,)):
@@ -892,23 +885,33 @@ def _avsea_search(code, hosts=(AVSEA_HOST,)):
         return [], None
     results, seen = [], set()
     for m in _AVSEA_SEARCH_ANCHOR_RE.finditer(text):
-        href, slug = m.group(1), m.group(2).lower()
+        slug = m.group(2).lower()
         if slug in seen:
             continue
         seen.add(slug)
-        title = re.sub(r"\s+", " ", _SEARCH_TAG_RE.sub(" ", m.group(3))).strip()
-        title = html_unescape(title) if title else slug.upper()
+        title, evidence = _search_title(m.group(3), slug.upper())
         img = _SEARCH_IMG_RE.search(m.group(3))
         results.append({
             "title": html_unescape(title)[:120],
-            "href": urljoin(search_url, m.group(1)),
+            "href": f"https://{hosts[0]}/movies/{slug}",
             "thumb": img.group(2).strip() if img else "",
-            "badges": _result_badges(slug),
+            "badges": _result_badges(slug, evidence, "avsea"),
             "source": "avsea",
         })
         if len(results) >= 10:
             break
     return results, None
+
+
+_SEARCH_POOL = ThreadPoolExecutor(max_workers=6, thread_name_prefix="catalog")
+
+
+def _source_result(job):
+    try:
+        return job.result()
+    except Exception as exc:
+        logger.warning("Catalog unavailable (%s)", type(exc).__name__)
+        return None, "搜索源暂不可用，请稍后重试"
 
 
 def _search_both(code, missav_hosts, getav_hosts):
@@ -918,12 +921,21 @@ def _search_both(code, missav_hosts, getav_hosts):
     任一源有结果即合并返回；有源被拦/出错时优先报错误（可重试）；
     三源皆失败或全部确认无结果才分别返回错误/空。
     """
-    missav_results, missav_err = _missav_search(code, missav_hosts)
-    getav_results, _gerr = _getav_search(code, getav_hosts)
-    avsea_results, _aerr = _avsea_search(code)
+    jobs = (_SEARCH_POOL.submit(_missav_search, code, missav_hosts),
+            _SEARCH_POOL.submit(_getav_search, code, getav_hosts),
+            _SEARCH_POOL.submit(_avsea_search, code))
+    (missav_results, missav_err), (getav_results, _gerr), (avsea_results, _aerr) = map(_source_result, jobs)
     for r in missav_results or []:
         r["source"] = "missav"
     queues = [missav_results or [], getav_results or [], avsea_results or []]
+    # Prefer exact matches before truncation. Keep fuzzy results only as fallback.
+    normalized = _normalize_video_code(code)
+    if normalized:
+        pattern = re.compile(r"(?<![a-z0-9])" + normalized.replace("-", "[-_ .]?") + r"(?![a-z0-9])", re.I)
+        exact = [[r for r in q if pattern.search(urlparse(r["href"]).path.split("/")[-1])]
+                 for q in queues]
+        if any(exact):
+            queues = exact
     merged, idx = [], [0, 0, 0]
     while len(merged) < 10:
         added = False
@@ -1133,6 +1145,9 @@ async def _search_dl_route(prompt, uid, picked, want):
                 return
         _SEARCH_PROMPTS.pop(uid, None)
         versions = list_getav_sources(data.get("videoSources") or [])
+        if not versions:
+            await prompt["message"].reply_text("当前影片没有可用播放源，请重新搜索。")
+            return
         if len(versions) > 1:
             await _send_version_card(prompt["message"], uid, picked["href"],
                                      want, versions)
@@ -1181,7 +1196,7 @@ def _picked_action_markup(token, picked, want_subtitle=False):
     """选中结果后的操作卡片：预览（浏览器打开）/ 字幕开关 / 下载 / 返回。
 
     外挂字幕开关 = /dl 的 -sub 语义（missav HLS 字幕轨 / getav 官方 VTT
-    烧录）；avsea 无字幕源，开关对其为无操作。
+    烧录），avsea 仅使用本站 HLS 中文轨。
     """
     sub_label = "🔥 外挂字幕：开" if want_subtitle else "🔥 外挂字幕：关"
     return InlineKeyboardMarkup([
@@ -1217,12 +1232,14 @@ async def search_pick_callback(client, query):
             pass
         return
     picked = results[idx]
+    prompt.pop("_gav_data", None)
     prompt["picked"] = picked
     prompt.setdefault("want_subtitle", False)
     await _edit_search_card(
         prompt,
         f"✅ 已选择：{picked['title'][:80]}\n"
         f"来源：{picked.get('source', 'missav')}\n"
+        f"页面标记：{picked.get('badges') or '待确认'}（以所选版本为准）\n"
         "选择操作：",
         _picked_action_markup(token, picked, prompt["want_subtitle"]))
     try:
@@ -1249,7 +1266,8 @@ async def search_action_callback(client, query):
         prompt["want_subtitle"] = not prompt.get("want_subtitle", False)
         picked = prompt.get("picked")
         if picked:
-            state = "开（-sub 烧录）" if prompt["want_subtitle"] else "关"
+            mode = "封装软字幕" if os.getenv("SUBTITLE_MODE", "burn").lower() == "soft" else "烧录"
+            state = f"开（-sub {mode}）" if prompt["want_subtitle"] else "关"
             await _edit_search_card(
                 prompt,
                 f"✅ 已选择：{picked['title'][:80]}\n"
@@ -1298,9 +1316,10 @@ async def search_action_callback(client, query):
             await prompt["message"].reply_text(f"**__getav 视频信息获取失败：{e}__**")
             return
         prompt["_gav_data"] = data  # 询问回调恢复时免二次请求
-        if getav_has_zh_subtitle(data):
+        versions = list_getav_sources(data.get("videoSources") or [])
+        if getav_has_zh_subtitle(data) and any("字幕" not in label for _, _, label in versions):
             detected = "getav"
-    elif source != "avsea" and not want_subtitle:
+    elif source != "avsea" and not want_subtitle and "中文字幕" not in picked.get("badges", ""):
         try:
             if await probe_missav_subtitle(picked["href"]):
                 detected = "missav"
@@ -1425,7 +1444,7 @@ async def run_dl(message, url, want_subtitle=False, task_id=None, source_url=Non
         await process_getav(message, url, getav_hosts, want_subtitle,
                             task_id=task_id, source_url=source_url)
     elif is_avsea_url(url):
-        await process_avsea(message, url, task_id=task_id)
+        await process_avsea(message, url, task_id=task_id, want_subtitle=want_subtitle)
     elif is_missav_url(url, missav_hosts):
         await process_missav(message, url, missav_hosts, task_id=task_id,
                              want_subtitle=want_subtitle)
@@ -1435,11 +1454,11 @@ async def run_dl(message, url, want_subtitle=False, task_id=None, source_url=Non
         await process_video(message, url, YT_COOKIES, check_duration_and_size=True, task_id=task_id)
     elif _host_in(url, *X_HOSTS):
         if want_subtitle:
-            await message.reply_text("**__-sub 仅支持 getav/missav 视频页，X 视频忽略该参数__**")
+            await message.reply_text("**__-sub 仅支持 getav/missav/avsea 视频页，X 视频忽略该参数__**")
         await process_twitter(message, url, task_id=task_id)
     else:
         if want_subtitle:
-            await message.reply_text("**__-sub 仅支持 getav/missav 视频页，忽略该参数__**")
+            await message.reply_text("**__-sub 仅支持 getav/missav/avsea 视频页，忽略该参数__**")
         await process_video(message, url, None, check_duration_and_size=False, task_id=task_id)
 
 def build_ytdlp_caption(info, title, width=0, height=0, duration=0,
@@ -1859,10 +1878,10 @@ async def _finalize_and_upload(message, download_path, title, thumbnail_url,
                 os.remove(temp_path)
 
 
-async def process_avsea(message, url, task_id=None):
+async def process_avsea(message, url, task_id=None, want_subtitle=False):
     """avsea.site 结果：线路提取后走通用 HLS 核心（复用 missav 队列语义）。"""
     await _process_hls_site(message, url, (AVSEA_HOST,), download_avsea, "avsea",
-                            task_id=task_id)
+                            extra_dl_kwargs={"want_subtitle": want_subtitle}, task_id=task_id)
 
 
 async def process_missav(message, url, hosts, task_id=None, want_subtitle=False):
