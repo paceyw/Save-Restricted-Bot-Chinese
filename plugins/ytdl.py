@@ -465,6 +465,18 @@ _GETAV_PROMPT_SEQ = 0        # token per prompt, embedded in callback data
 _GETAV_PROMPT_TTL = 600      # seconds before a card is considered abandoned
 
 
+def _compare_releases(rows):
+    labels = [row[2] for row in rows]
+    if not any("标注可信度" in label for label in labels):
+        return ""
+    lines = ["版本对比（模型来自来源标注，未实测）"]
+    for index, label in enumerate(labels[:12], 1):
+        model = "" if "标注可信度" in label else " · 模型未知"
+        sub = "" if "字幕" in label or "中字" in label else " · 字幕未知"
+        lines.append(f"{index}. {label[:85]}{model}{sub}")
+    return "\n" + "\n".join(lines)
+
+
 async def _send_version_card(message, uid, url, want_subtitle, versions):
     global _GETAV_PROMPT_SEQ
     _GETAV_PROMPT_SEQ += 1
@@ -484,6 +496,7 @@ async def _send_version_card(message, uid, url, want_subtitle, versions):
         for i, (_src_url, _fam, label) in enumerate(versions)
     ]
     sub_note = '\n-sub 将处理中文字幕（已有字幕不重复处理）' if want_subtitle else ''
+    sub_note += _compare_releases(versions)
     await message.reply_text(
         '🎬 **检测到多个版本，请选择要下载的版本：**\n'
         '（⭐ 为自动推荐的默认版本；'
@@ -593,6 +606,7 @@ async def _send_missav_card(message, uid, url, want_subtitle, variants):
     ]
     buttons.append([InlineKeyboardButton('⏬ 全部下载', callback_data=f'mav:{token}:all')])
     sub_note = '\n-sub 将处理中文字幕（已有字幕不重复处理）' if want_subtitle else ''
+    sub_note += _compare_releases(ordered)
     await message.reply_text(
         '🎬 **检测到多个版本，请选择要下载的版本：**\n'
         '（⭐ 为自动推荐的默认版本；'
@@ -772,7 +786,9 @@ def _search_title(body, fallback):
 
 def _result_badges(slug, title="", site="missav"):
     from utils.versions import site_flags
-    return "·".join(site_flags(site, slug, title))
+    from utils.versions import release_info, release_labels
+    flags = site_flags(site, slug, title)
+    return "·".join(flags + release_labels(release_info(title, flags)))
 
 
 def _parse_missav_search_html(html, base=None, hosts=None, limit=10):
@@ -2020,6 +2036,8 @@ async def _run_hls_download(message, url, hosts, progress_message, downloader, s
         details = info.get('details') or {}
         try:
             await asyncio.to_thread(enrich_details, details, url)
+            from utils.catalog import enrich_official
+            await asyncio.to_thread(enrich_official, details)
         except Exception as enrich_err:
             logger.info("%s metadata enrichment skipped: %s", site, enrich_err)
         caption = build_caption(details) or f"**{info.get('title') or f'{site} 视频'}**"
@@ -2055,7 +2073,8 @@ async def _run_hls_download(message, url, hosts, progress_message, downloader, s
                 raise RuntimeError(
                     f"目标频道上传失败：{e2}。请确认机器人已加入目标频道/话题并发帖权限。"
                 ) from e2
-        _task_result(task_id, f'✅ {site} 上传完成')
+        note = '（字幕时间轴超出视频，已跳过）' if details.get('subtitle_skipped') else ''
+        _task_result(task_id, f'✅ {site} 上传完成{note}')
     except MissAVError as e:
         logger.warning("%s download failed: %s", site, e)
         await _safe_delete(progress_message)

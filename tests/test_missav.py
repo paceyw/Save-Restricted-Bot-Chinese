@@ -397,7 +397,8 @@ zh-1.vtt
 """
 
 
-def test_download_missav_want_subtitle_burns_site_track(monkeypatch, tmp_path):
+@pytest.mark.parametrize("overrun", [False, True])
+def test_download_missav_want_subtitle_burns_site_track(monkeypatch, tmp_path, overrun):
     key = os.urandom(16)
     media_sequence = 5
     parts = [os.urandom(188 * 40), os.urandom(188 * 40)]
@@ -406,11 +407,13 @@ def test_download_missav_want_subtitle_burns_site_track(monkeypatch, tmp_path):
         iv = (i + media_sequence).to_bytes(16, "big")
         return _aes_crypt(_pkcs7(data), key, iv, encrypt=True)
 
+    # The merged track ends at 70.2 seconds. Exercise both cuts.
+    playlist = MEDIA if overrun else MEDIA.replace("DURATION:6", "DURATION:40").replace("EXTINF:5.0", "EXTINF:40.0")
     served = {
         "https://missav.ai/sone-543": FakeResp(
             text=_page_html("https://surrit.com/vid/master.m3u8")),
         "https://surrit.com/vid/master.m3u8": FakeResp(text=MASTER_WITH_SUBS),
-        "https://surrit.com/vid/1080/prog.m3u8": FakeResp(text=MEDIA),
+        "https://surrit.com/vid/1080/prog.m3u8": FakeResp(text=playlist),
         "https://surrit.com/vid/1080/enc.key": FakeResp(content=key),
         "https://surrit.com/vid/1080/seg-0.ts": FakeResp(content=enc_part(0, parts[0])),
         "https://surrit.com/vid/1080/seg-1.ts": FakeResp(content=enc_part(1, parts[1])),
@@ -438,6 +441,11 @@ def test_download_missav_want_subtitle_burns_site_track(monkeypatch, tmp_path):
     dest = tmp_path / "out.mp4"
     meta = asyncio.run(missav.download_missav(
         "https://missav.ai/sone-543", str(dest), want_subtitle=True))
+    if overrun:
+        assert not burned and meta["details"]["subtitle_skipped"]
+        assert dest.read_bytes() == b"".join(parts)
+        assert [p.name for p in tmp_path.iterdir()] == ["out.mp4"]
+        return
     assert dest.read_bytes() == b"burned"
     vtt = burned["vtt"]
     assert vtt.startswith("WEBVTT")
@@ -1731,7 +1739,7 @@ def test_burn_stage_disk_recheck_aborts(monkeypatch, tmp_path):
         calls["n"] += 1
         if calls["n"] >= 2:  # admission passes, pre-merge recheck fails
             _Disk.free = 1 * 1024 ** 3
-        return shutil.disk_usage("/", ) if False else _Disk
+        return _Disk
 
     monkeypatch.setattr(missav.shutil, "disk_usage", fake_disk)
     monkeypatch.setattr(
@@ -1924,8 +1932,7 @@ def test_segment_bust_values_unique_when_origin_also_404(monkeypatch, tmp_path):
         asyncio.run(missav._download_one_segment(
             0, "https://static.worldstatic.com/seg-0.woff2",
             str(tmp_path), None, None, {}, "worldstatic.com", [0]))
-    busted = [u for u in calls if "_cfbust=" in busted] if False else \
-        [u for u in calls if "_cfbust=" in u]
+    busted = [u for u in calls if "_cfbust=" in u]
     assert len(busted) == missav.SEGMENT_RETRIES_404 - 2  # 第 3 次起全部 bust
     assert len(set(busted)) == len(busted)                 # 值唯一
 

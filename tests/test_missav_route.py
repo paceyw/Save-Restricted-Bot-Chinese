@@ -998,3 +998,11 @@ def test_direct_x_reaches_real_enqueue_helper(ytdl, monkeypatch):
     assert asyncio.run(ytdl.route_x_link(msg))
     assert len(state["created"]) == 1
     assert state["created"][0]["url"] == "https://x.com/abc/status/123"
+
+
+def test_release_comparison(ytdl):
+    text = ytdl._compare_releases([("raw", "url", "原版"),
+                                   ("uc", "other", "LTX v2（标注可信度中）·中文字幕")])
+    assert "1. 原版 · 模型未知 · 字幕未知" in text
+    assert "2. LTX v2" in text and "未实测" in text
+    assert ytdl._compare_releases([("raw", "url", "原版")]) == ""

@@ -197,6 +197,8 @@ def fetch_avsea_movie(url):
     details = extract_details(text, url)
     from utils.versions import site_flags
     details["badges"] = site_flags("avsea", url, _og_title(text) + " " + lines[0]["label"])
+    from utils.versions import attach_release
+    attach_release(details, _og_title(text) + " " + lines[0]["label"])
     thumbnail = page_poster(text)
     return {"lines": lines, "details": details, "thumbnail": thumbnail,
             "url": url}
@@ -231,6 +233,8 @@ def discover_avsea_variants(url):
             continue
         streams.add(lines[0]["value"])
         flags = site_flags("avsea", candidate, _og_title(page) + " " + lines[0]["label"])
+        from utils.versions import release_info, release_labels
+        flags += release_labels(release_info(_og_title(page) + " " + lines[0]["label"], flags))
         found.append((variant, candidate, "·".join(flags) or "原版"))
     order = {"raw": 0, "uc": 1}
     found.sort(key=lambda item: order[item[0]])

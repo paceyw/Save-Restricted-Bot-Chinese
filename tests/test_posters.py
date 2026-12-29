@@ -58,3 +58,25 @@ def test_no_fake_cover(monkeypatch, tmp_path):
 
 def test_poster_markup():
     assert page_poster("""<meta content="/a?x=1&amp;y=2" data-x="1" property='og:image'>""") == "/a?x=1&y=2"
+
+
+def test_official_jpeg_cache_and_original(tmp_path, monkeypatch):
+    monkeypatch.setenv("POSTER_CACHE_DIR", str(tmp_path / "cache"))
+    monkeypatch.delenv("POSTER_SHARPEN", raising=False)
+    out = BytesIO()
+    Image.new("RGB", (800, 537)).save(out, "JPEG", quality=81)
+    urls = []
+    def fetch(url):
+        urls.append(url)
+        return out.getvalue()
+    monkeypatch.setattr(posters, "_fetch", fetch)
+    path = tmp_path / "file.jpg"
+    for _ in range(2):
+        posters.save_poster("", "", {"code": "MIRD-217"}, str(path))
+        assert path.read_bytes() == out.getvalue()
+    assert urls == ["https://pics.dmm.co.jp/digital/video/mird00217/mird00217pl.jpg"]
+    assert not posters.official_covers("FC2-PPV-123456")
+    assert not posters.official_covers("../a")
+    monkeypatch.setenv("POSTER_SHARPEN", "1")
+    posters.save_poster("", "", {"code": "MIRD-217"}, str(path))
+    assert Image.open(path).size == (800, 537)

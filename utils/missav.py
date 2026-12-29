@@ -507,6 +507,8 @@ def extract_video_details(page_html, url):
     slug = (parse_missav_url(url) or {}).get("slug", "") or ""
     from utils.versions import site_flags
     details["badges"] = site_flags("missav", slug, og_title)
+    from utils.versions import attach_release
+    attach_release(details, og_title)
 
     if not details["code"]:
         m = _CODE_FROM_SLUG.match(slug)
@@ -575,10 +577,12 @@ def build_caption(details, max_len=1024):
     # 便于手动补全（与 /single /batch /merge 的自动排版骨架一致）。
     # 演员 = 中文名 + 日文名同行；类别 = 有无码/字幕等版本标识（badges）；
     # 标签 = 内容标签（enrich 阶段已按词库频率取 top-20）。
+    from utils.versions import release_labels
+    extras = release_labels(details.get("release", {}))
     tag_lines = [
         "演员：" + " ".join(actresses),
         "标签：" + " ".join(genres),
-        "类别：" + " ".join(badges),
+        "类别：" + " ".join(badges + extras),
     ]
     blocks.append("\n".join(tag_lines))
 
@@ -1077,7 +1081,9 @@ def _probe_missav_page(url, labels=None):
     if not _is_video_page(text):
         return False, None
     if labels is not None:
-        labels.extend(extract_video_details(text, url)["badges"])
+        from utils.versions import release_labels
+        details = extract_video_details(text, url)
+        labels.extend(details["badges"] + release_labels(details.get("release", {})))
     return True, extract_m3u8_url(text)
 
 
@@ -1336,6 +1342,9 @@ def list_getav_sources(video_sources):
         else:
             fam = None
             label = stype or "其他版本"
+        from utils.versions import release_info, release_labels
+        text = " ".join(str(source.get(k) or "") for k in ("label", "name"))
+        label = "·".join([label, *release_labels(release_info(text))])
         listed.append((source["url"], fam, label))
     return listed
 
@@ -1431,6 +1440,8 @@ def extract_getav_details(data, url, family=None, source=None):
         details["genres"] = seen
 
     details["badges"] = getav_stream_flags(family, source)
+    from utils.versions import attach_release
+    attach_release(details, " ".join(str((source or {}).get(k) or "") for k in ("label", "name")))
     return details
 
 
@@ -2240,7 +2251,13 @@ async def _download_hls_core(m3u8_url, dest_path, referer_host, info, details,
             for path in results:
                 fh.write("file '" + path.replace("'", "'\\''") + "'\n")
 
+        from utils.versions import subtitle_overrun
         burn_sub = subtitle_path or subtitle_track_path
+        if burn_sub and await asyncio.to_thread(subtitle_overrun, burn_sub, total_duration):
+            logger.warning("subtitle timeline exceeds video duration, skipping track")
+            burn_sub = None
+            if details is not None:
+                details["subtitle_skipped"] = True
         if burn_sub:
             soft = os.getenv("SUBTITLE_MODE", "burn").lower() == "soft"
             await _report(0, 1, "mux" if soft else "burn")
@@ -2251,6 +2268,7 @@ async def _download_hls_core(m3u8_url, dest_path, referer_host, info, details,
                     await burn_subtitles_to_mp4(concat_list, dest_path, burn_sub, task_id=task_id)
                 if details is not None:
                     flags = details.setdefault("badges", [])
+                    details.setdefault("release", {})["subtitle"] = "中文软字幕" if soft else "中文硬字幕"
                     label = "中文软字幕" if soft else "中文字幕"
                     if label not in flags:
                         flags.append(label)

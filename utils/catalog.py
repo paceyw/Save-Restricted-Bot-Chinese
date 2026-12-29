@@ -116,6 +116,20 @@ def _fanza(code):
     }
 
 
+def enrich_official(details):
+    code = str(details.get("code") or "").upper()
+    if not os.getenv("FANZA_API_ID") or not re.fullmatch(r"[A-Z]{2,7}-\d{3,5}", code):
+        return
+    row = _fetch(_fanza, code)
+    if not row:
+        return
+    details["_official_cover"] = row.get("cover")
+    if not details.get("genres") or not details.get("synopsis"):
+        for key, value in _merge([row]).items():
+            if value and not details.get(key):
+                details[key] = value
+
+
 def _sources(code):
     from utils import javbus
 
@@ -239,6 +253,7 @@ async def forward_caption(text, messages, settings):
     try:
         found = codes(text)
         evidence = [text]
+        filenames = []
         compact = re.fullmatch(r"\s*([a-zA-Z]{2,7})[_ ]?(\d{3,5})\s*", text)
         if compact:
             found.update(codes(f"{compact[1]}-{compact[2]}"))
@@ -251,6 +266,7 @@ async def forward_caption(text, messages, settings):
                 name = getattr(getattr(msg, kind, None), "file_name", None)
                 if name:
                     evidence.append(name)
+                    filenames.append(name)
                     found.update(codes(name))
                     stem = os.path.splitext(os.path.basename(name))[0]
                     match = re.fullmatch(r"([a-zA-Z]{2,7})[_ ]?(\d{3,5})", stem)
@@ -261,7 +277,14 @@ async def forward_caption(text, messages, settings):
         code = found.pop()
         meta = await lookup(code)
         _, versions = split_tags([], evidence)
-        if not any(meta.values()) and not versions:
+        from utils.versions import release_info, release_labels
+        release = release_info(text, versions)
+        if not release["model"]:
+            file_info = release_info(" ".join(filenames), versions, filename=True)
+            if file_info["model"]:
+                file_info["subtitle"] = release["subtitle"]
+                release = file_info
+        if not any(meta.values()) and not versions and not release_labels(release):
             return fallback
         data = caption.parse_details(text) or {"title": "" if compact else text}
         data["code"] = code
@@ -280,6 +303,7 @@ async def forward_caption(text, messages, settings):
             if not data.get(key):
                 data[key] = meta.get(source) or []
         _, data["badges"] = split_tags(data.get("badges", []), evidence)
+        data["badges"].extend(release_labels(release))
         suffix = settings.get("caption") or ""
         budget = 1024 - len(suffix.encode("utf-16-le")) // 2 - (2 if suffix else 0)
         if budget < 64:

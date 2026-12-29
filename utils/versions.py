@@ -176,3 +176,64 @@ def chinese_rank(lang, name=""):
             )
         )
     )
+
+
+_MODEL = re.compile(
+    r"(?<![a-z0-9])(LTX(?:-?VIDEO)?|JASNA)(?![a-z])"
+    r"(?:[ _-]*v?(\d{1,2}(?:\.\d{1,3}){0,3})(?![\da-z]|\.\d))?", re.I)
+
+
+def release_info(text, flags=(), *, filename=False):
+    """Only describe the selected release. Model claims are not verified."""
+    text = (text or "").translate(str.maketrans("無碼體軟掛內", "无码体软挂内"))
+    no_sub = bool(re.search(r"无字幕|无中字|无中文字幕", text))
+    text = re.sub(r"(?:非|不含|无|没有|未使用|not\s+|no\s+)\s*(?:LTX|JASNA|中文硬字幕|中文软字幕|中文字幕|中字)", "", text, flags=re.I)
+    models = {(m[1].upper(), m[2] or "") for m in _MODEL.finditer(text)}
+    model, version = next(iter(models)) if len(models) == 1 else ("", "")
+    sub = ""
+    if re.search(r"中文硬字幕|内嵌中字|硬中字", text):
+        sub = "中文硬字幕"
+    elif "中文软字幕" in flags or re.search(r"中文软字幕|内封中字", text):
+        sub = "中文软字幕"
+    elif re.search(r"外挂中(?:文)?字|中文外挂", text):
+        sub = "中文外挂可用"
+    elif "中文字幕" in flags:
+        sub = "中文字幕"
+    elif no_sub:
+        sub = "无字幕"
+    if re.search(r"AI\s*(?:翻译|翻譯)?\s*(?:中文字幕|中字)", text, re.I):
+        sub = "AI翻译中字" if not sub or sub == "中文字幕" else sub + "·AI翻译"
+    return {"model": model, "version": version,
+            "confidence": ("低" if filename else "中") if model else "未知",
+            "subtitle": sub or "未知"}
+
+
+def release_labels(info):
+    labels = []
+    if info.get("model"):
+        version = " v" + info["version"] if info["version"] else ""
+        labels.append(f'{info["model"]}{version}（标注可信度{info["confidence"]}）')
+    if info.get("subtitle") not in (None, "未知", "中文字幕", "中文软字幕"):
+        labels.append(info["subtitle"])
+    return labels
+
+
+def attach_release(details, text):
+    info = release_info(text, details.get("badges", []))
+    if info["model"] or info["subtitle"] != "未知":
+        details["release"] = info
+    return release_labels(info)
+
+
+def subtitle_overrun(path, duration):
+    """Reject clear cut-length mismatches, not silent intros or short captions."""
+    if not duration:
+        return False
+    try:
+        with open(path, encoding="utf-8-sig", errors="replace") as stream:
+            text = stream.read(4 * 1024 * 1024)
+    except OSError:
+        return False
+    ends = re.findall(r"-->\s*(?:(\d+):)?(\d{2}):(\d{2})[.,]\d+", text)
+    return any(int(h or 0)*3600 + int(m)*60 + int(s) > duration + max(10, duration*.02)
+               for h, m, s in ends)
