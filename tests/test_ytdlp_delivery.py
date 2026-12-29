@@ -60,6 +60,8 @@ def ytdl_env(monkeypatch, tmp_path):
     config = types.ModuleType("config")
     config.INSTA_COOKIES = ""
     config.YT_COOKIES = ""
+    config.X_COOKIES = ""
+    config.X_MAX_HEIGHT = 1080
     config.MISSAV_MIRRORS = None
     config.GETAV_MIRRORS = None
     config.MISSAV_MAX_JOBS = 2
@@ -160,7 +162,7 @@ def test_caption_five_blocks_from_metadata(ytdl_env):
     assert lines[0] == "**My Video**"
     assert lines[2] == "StudioX | 1080p | 12:34 | 129 MB"
     assert lines[4].startswith("标签：#amateur #hd #1080p #big_tits")
-    assert lines[5] == "类别：#teen"
+    assert lines[4].endswith("#teen") and "类别：" not in cap
 
 
 def test_caption_tag_cap_and_dedupe(ytdl_env):

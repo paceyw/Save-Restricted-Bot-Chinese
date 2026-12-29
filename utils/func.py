@@ -340,7 +340,7 @@ async def screenshot(video: str, duration: int, sender: str) -> str | None:
     output_file = os.path.abspath(
         os.path.join(
             downloads,
-            datetime.now().isoformat("_", "seconds")
+            datetime.now().strftime("%Y-%m-%d_%H-%M-%S")
             + f"_{sender}_{time.time_ns()}.jpg",
         )
     )

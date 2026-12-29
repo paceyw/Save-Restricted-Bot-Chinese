@@ -173,7 +173,8 @@ def _details(**over):
 
 
 @pytest.fixture(autouse=True)
-def _clean_cache():
+def _clean_cache(monkeypatch):
+    monkeypatch.setattr(avdict, "_down_until", 0.0)
     javbus._cache_clear()
     yield
     javbus._cache_clear()

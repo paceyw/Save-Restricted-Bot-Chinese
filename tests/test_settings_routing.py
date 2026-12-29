@@ -114,7 +114,7 @@ def test_rename_file_uses_snapshot_settings(monkeypatch, tmp_path):
     }
     result = asyncio.run(module.rename_file(str(source), 42, None, settings))
 
-    assert result.endswith("/bar TAG.mp4")
+    assert Path(result) == tmp_path / "bar TAG.mp4"
     assert renamed == [(str(source), result)]
 
 

@@ -54,7 +54,7 @@ required_env: [API_ID, API_HASH, BOT_TOKEN, OWNER_ID, LOG_GROUP, MONGO_ROOT_USER
                MONGO_ROOT_PASSWORD, MONGO_APP_USERNAME, MONGO_APP_PASSWORD,
                DB_NAME, MASTER_KEY, IV_KEY]
 optional_env: [STRING, FREEMIUM_LIMIT, PREMIUM_LIMIT, YT_COOKIES,
-               INSTA_COOKIES, MISSAV_MIRRORS, GETAV_MIRRORS, BURN_CONCURRENCY,
+               INSTA_COOKIES, X_COOKIES, X_MAX_HEIGHT, MISSAV_MIRRORS, GETAV_MIRRORS, BURN_CONCURRENCY,
                BURN_PRESET, BURN_CRF, FFMPEG_BURN_THREADS, BURN_TIMEOUT_S,
                DISK_FREE_MIN_GB, LOG_LEVEL]
 steps:
@@ -86,6 +86,8 @@ forbidden:
 | `MASTER_KEY` / `IV_KEY` | — | 会话加密密钥，**生产必须随机覆盖**（必填） |
 | `LOG_GROUP` | `0` | 默认投递频道；`0` 不启用 |
 | `STRING` | 空 | 高级账号会话串（>2GB 上传需要） |
+| `X_COOKIES` | 空 | X/Twitter 登录 Cookie（Netscape 格式）；敏感推文/受保护账号需要 |
+| `X_MAX_HEIGHT` | `1080` | X 视频清晰度上限；`0` 表示不限制（4K 可能触发大文件分片） |
 | `MISSAV_MIRRORS` | 内置 5 站 | missav 镜像，逗号分隔（含 avsea.site） |
 | `GETAV_MIRRORS` | `getav.net` | getav 镜像 |
 | `MISSAV_SEGMENT_CONCURRENCY` | `8` | 分段下载并发（1–32） |
@@ -121,6 +123,32 @@ forbidden:
 第一步：/命令 [自定义说明]      ← 命令后缀的整段文字会替换转发内容的原说明
 第二步：发送链接                ← 按命令要求发一条或多条链接
 ```
+
+### 转发时补全中文资料
+
+单条、批量、相册、合并及文字投递会从原说明和视频、音频、文档文件名尝试识别唯一番号。支持正文中的 `ABC-123`、`FC2-PPV-1234567`，以及独立的 `abc123`、`ABC_123`。多番号内容跳过外查。用户指定说明时不查库，已有的简介、标签和类别优先保留。
+
+默认启用。查询会向 GetAV、JavBus、JavLibrary 等来源发送番号。只有配置两项 FANZA 参数才会使用 DMM ItemList。中文简介优先取自说明字段，标题不代替简介。标签记录视频内容，例如 #双飞、#pegging。类别只记录当前媒体的版本标识，例如 #有码、#无码、#无码破解。同一番号可能有不同版本，无法确认时留空。外部来源不可用时按原流程投递。
+
+示例（虚构资料）
+
+```text
+ABC-123
+
+旅行特辑 [有码]
+简介：两位朋友沿着海岸线走访小镇。
+
+演员：
+标签：#旅行 #纪录片
+类别：#有码
+```
+
+| 环境变量 | 用途 |
+|---|---|
+| `CATALOG_ENABLED=0` | 关闭转发外查，保留原说明排版 |
+| `FANZA_API_ID` 和 `FANZA_AFFILIATE_ID` | 可选，配置后查询 FANZA。仅使用唯一匹配的商品编号。部分条目只有标签，没有简介 |
+| `DEEPL_AUTH_KEY` | 可选，向 DeepL 发送待翻译的来源资料，可能消耗翻译额度。未配置时使用中文资料和内置词库 |
+| `SUBTITLE_MODE=soft` | 对请求字幕的 HLS 任务，将字幕写入 MP4 可选轨。默认 `burn` 保留硬字幕。播放器需支持 mov_text |
 
 ### /single — 单条提取
 
@@ -221,10 +249,22 @@ https://t.me/xxx/2
 
 - **版本探测**：missav 链接自动探测 原版 / 中文字幕 / 无码破解 / 无码破解·中文字幕（组合）姊妹页（流指纹比对防幻影误判）；avsea 探测 原版 / `-uncensored` 无码页；getav 按 videoSources 分版本
 - **版本卡片**：多版本时弹出（⭐推荐：组合>中字>无码>原版 + **⏬ 全部下载**），单版本直接入队
-- **三源下载管线**：missav 系（含 avsea 镜像）/ getav JSON API 走内置 HLS 管线（分段并发 + AES-128 解密 + 分级重试），其余站点走 yt-dlp
+- **三源下载管线**：missav 系（含 avsea 镜像）/ getav JSON API 走内置 HLS 管线（分段并发 + AES-128 解密 + 分级重试），其余站点走 yt-dlp；X/Twitter 使用独立的 yt-dlp 路由（1080p 上限、可选 Cookie、多视频逐个上传）
 - **字幕烧录**（`-sub`）：字幕优先级 missav HLS 字幕轨 > getav 官方 VTT（番号强匹配）；字幕组风格烧进画面，字号 ≈9% 画高、随分辨率等比；不带 `-sub` 秒级无损封装
 - 成品以相册投递（封面 + 视频，>1.8GB 自动关键帧无损分段）；caption 骨架：番号/简介/演员（中文名）/原名（日文名）/标签/类别（=版本 badge + 词库派生类别；缺数据留空占位）
 - **词库对照**：演员行 = 中文名 + 日文名同行（同名去重）；标签行 = 内容标签（别名自动归一如 中出し→中出、按全局使用频率取 top-20、黑名单过滤）；类别行 = 有无码/字幕等版本标识（同样过黑名单）；未收录的词自动学习沉淀
+
+### X（Twitter）视频
+
+私聊可直接发送一条公开推文链接，支持 x.com、twitter.com 和 t.co。正在登录、修改设置或输入批量转发参数时优先完成原流程。也可保留 `/dl` 命令。
+
+```
+/dl https://x.com/NASA/status/2039473910987534599
+```
+
+支持 `x.com`、`twitter.com`、`mobile.twitter.com` 与 `t.co` 短链；推文里的 GIF 会按 MP4 下载。单条推文含 2–4 个视频时，会依次上传为多个视频，而不是把所有视频塞成一个无法正常播放的文件。公开推文通常无需登录；敏感内容或受保护账号需要登录态，把浏览器导出的 Netscape 格式 Cookie 放进 `X_COOKIES` 即可。默认只取 1080p，避免 4K 视频动辄超过 Telegram 2GB 上限；需要原画时把 `X_MAX_HEIGHT` 设为 `0`。
+
+这次没有另起一套下载后端。开源方案里，[gallery-dl](https://github.com/mikf/gallery-dl) 更擅长整站/整用户批量抓取，但会引入新的依赖与配置体系；[twmd](https://github.com/mmpx12/twitter-media-downloader)、[twt-dl-cli](https://github.com/jellydn/twt-dl-cli) 一类独立工具则把登录、解析、下载都重做了一遍，反而多出维护面。项目已经依赖 [yt-dlp](https://github.com/yt-dlp/yt-dlp)，其 Twitter/X 提取器仍在持续维护，能处理公开推文、短链、GIF、多视频和 Cookie 登录，所以 X 功能是在现有 yt-dlp 管线上加一层专用路由，而不是再引入一个下载器。
 
 ### /adl — 提取音频
 
@@ -395,13 +435,13 @@ flowchart LR
 │   ├── avdict_seed.py   # 词库种子：117 条标签别名表（运行时以库为准）
 │   ├── javbus.py        # JavBus/JavLibrary 元数据补全（尽力而为，LRU）
 │   ├── func.py encrypt.py health.py caption.py custom_filters.py logging_setup.py ratelimit.py
-├── tests/               # 648 项 pytest 离线回归
+├── tests/               # pytest 回归测试
 └── templates/welcome.html
 ```
 
 # 🛠️ 开发约定
 
-- **测试**：全部离线。网络层以 `_http_get` 为唯一 seam monkeypatch，页面/m3u8/VTT/搜索结果均为手造 fixture；`cd src && python3 -m pytest tests/ -q`
+- **测试**：全部离线。网络层以 `_http_get` 为唯一 seam monkeypatch，页面/m3u8/VTT/搜索结果均为手造 fixture；`python3 -m pytest tests/ -q`
 - **分支流**：`main` 为集成分支；功能分支 `feat/*`、修复分支 `fix/*`（issue 编号后缀）；多任务并行开发使用 `git worktree`
 - **安全基线**：新网络面必须 pin 注册域并复验重定向最终 host；页面可控内容进入 caption 前必须清洗；新增回调必须绑定 uid + TTL + sweeper
 

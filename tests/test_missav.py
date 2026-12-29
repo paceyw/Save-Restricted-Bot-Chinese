@@ -1943,6 +1943,9 @@ def test_burn_env_falls_back_when_xdg_unwritable(monkeypatch, tmp_path):
     import stat as _stat
     bad = tmp_path / "root-owned"
     bad.mkdir()
+    real_access = os.access
+    monkeypatch.setattr(os, "access", lambda p, *a, **kw:
+                        False if str(p) == str(bad) else real_access(p, *a, **kw))
     bad.chmod(0o555)  # 只读目录（模拟镜像层 root:root 污染）
     monkeypatch.setenv("XDG_CACHE_HOME", str(bad))
     try:

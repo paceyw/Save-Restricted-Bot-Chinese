@@ -88,6 +88,7 @@ def _settings(**overrides):
 
 @pytest.fixture
 def batch_module(monkeypatch):
+    monkeypatch.setenv("CATALOG_ENABLED", "0")
     pyrogram = types.ModuleType("pyrogram")
 
     class FakeClient:
@@ -225,6 +226,7 @@ def batch_module(monkeypatch):
     monkeypatch.setitem(sys.modules, "utils.custom_filters", custom_filters)
 
     encrypt = types.ModuleType("utils.encrypt")
+    encrypt.ecs = lambda value: value
     encrypt.dcs = lambda value: value
     monkeypatch.setitem(sys.modules, "utils.encrypt", encrypt)
 
@@ -1273,7 +1275,7 @@ def test_process_album_oc_replaces_caption(batch_module, tmp_path):
 
     class FakeClient:
         async def download_media(self, m, file_name=None, progress=None, progress_args=None):
-            p = tmp_path / file_name.split('/')[-1]
+            p = tmp_path / Path(file_name).name
             p.write_bytes(b"x")
             return str(p)
 
@@ -2033,7 +2035,7 @@ def test_get_uclient_rotation_during_upd_dlg_never_caches_stale(batch_module, mo
         state['epoch'] = 4  # login/logout lands during dialog warm-up
         return True
 
-    monkeypatch.setattr(module, 'upd_dlg', rotating_upd_dlg)
+    monkeypatch.setattr(sys.modules['plugins.fetch'], 'upd_dlg', rotating_upd_dlg)
 
     client = asyncio.run(
         module.get_uclient(
@@ -2046,3 +2048,65 @@ def test_get_uclient_rotation_during_upd_dlg_never_caches_stale(batch_module, mo
     assert client is not None
     assert client.kwargs.get('bot_token') == 'tok'  # fell back to the bot client
     assert 42 not in module.user_clients
+
+
+def test_priority_queue_balanced(batch_module):
+    module, _ = batch_module
+
+    async def run():
+        q = asyncio.Queue()
+        for sub in (True, False):
+            q.put_nowait({"want_subtitle": sub})
+        assert not module._promote_non_subtitle_task(q, q.get_nowait())["want_subtitle"]
+        q.task_done()
+        assert q.get_nowait()["want_subtitle"]
+        q.task_done()
+        await asyncio.wait_for(q.join(), 0.2)
+    asyncio.run(run())
+
+
+def test_merge_fills_chinese_catalog_only_without_override(batch_module, monkeypatch, tmp_path):
+    from utils import catalog
+    module, _ = batch_module
+    _stub_progress_app(module)
+    _stub_input_media(module)
+    module.ensure_audio_track = _identity_ensure_audio
+    calls = []
+
+    async def lookup(code):
+        calls.append(code)
+        return {"synopsis": "一段旅程", "genres": ["旅行"], "categories": ["纪录片"]}
+
+    monkeypatch.setenv("CATALOG_ENABLED", "1")
+    monkeypatch.setattr(catalog, "lookup", lookup)
+    for override in (None, "手写"):
+        client = _MergeClient(tmp_path)
+        asyncio.run(module.process_merged(client, client, [_photo_msg("ABC-123")], "42", 42,
+                                          oc=override, settings=_settings()))
+        out = client.groups[0][0].caption
+        if override:
+            assert out == override
+        else:
+            assert "简介：一段旅程" in out and "#旅行" in out and "#纪录片" not in out
+    assert calls == ["ABC-123"]
+
+
+def test_free_text_x_and_settings_priority(batch_module, monkeypatch):
+    module, _ = batch_module
+    routes = types.ModuleType("plugins.ytdl")
+    calls = []
+
+    async def x(message):
+        calls.append(message.text)
+        return True
+    routes.route_x_link = x
+    routes.route_code_search = lambda m: pytest.fail("duplicate routing")
+    monkeypatch.setitem(sys.modules, "plugins.ytdl", routes)
+    settings = sys.modules["plugins.settings"]
+    settings.active_conversations = {}
+    msg = types.SimpleNamespace(text="https://x.com/example/status/123", from_user=types.SimpleNamespace(id=42),
+                                continue_propagation=lambda: calls.append("settings"))
+    asyncio.run(module.text_handler(None, msg))
+    settings.active_conversations[42] = {}
+    asyncio.run(module.text_handler(None, msg))
+    assert calls == [msg.text, "settings"]

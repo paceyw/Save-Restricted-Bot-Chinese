@@ -341,8 +341,13 @@ def test_cleanup_runtime_script_handles_downloads_and_user_thumbnail(tmp_path):
     _set_age(user_thumbnail, 300)
     _set_age(old_root_screenshot, 11000)
 
+    bash = "bash"
+    if os.name == "nt":
+        git_bash = Path(os.environ["ProgramFiles"]) / "Git/bin/bash.exe"
+        if git_bash.exists():
+            bash = str(git_bash)
     result = subprocess.run(
-        ["bash", str(DOCKER_DIR / "cleanup-runtime.sh"), str(runtime)],
+        [bash, (DOCKER_DIR / "cleanup-runtime.sh").as_posix(), runtime.as_posix()],
         check=True,
         capture_output=True,
         text=True,

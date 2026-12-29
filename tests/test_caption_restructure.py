@@ -23,7 +23,7 @@ def test_channel_post_style_full_parse():
     assert out.startswith("GVH-690\n\n")
     assert "#女朋友 #巨乳" in out
     assert "演员：#小美 #小林" in out
-    assert "类别：#高潮" in out
+    assert "#高潮" in out and out.endswith("类别：#无码流出 #中文字幕")
     # the bare tags were hoisted out of the intro line
     assert "#女朋友 #巨乳" not in out.split("\n\n")[1]
 
@@ -94,7 +94,7 @@ def test_skeleton_keeps_empty_slots():
     lines = out.split("\n")
     assert lines[0] == "GVH-690"
     assert lines[2].startswith("只有番号")
-    assert lines[4:] == ["演员：", "标签：#无码", "类别："]
+    assert lines[4:] == ["演员：", "标签：", "类别：#无码"]
     assert out.count("\n\n") == 2
 
 

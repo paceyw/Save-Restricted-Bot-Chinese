@@ -555,14 +555,19 @@ def build_caption(details, max_len=1024):
 
     code = (details.get("code") or "").strip()
     intro = (details.get("title") or "").strip()
+    synopsis = (details.get("synopsis") or "").strip()
+    if synopsis and synopsis not in intro:
+        intro = (intro + "\n简介：" + synopsis[:360]).strip()
     # 演员行：中文名 + 日文名同行（同名去重；中文名在前）
     actress_names = _uniq(
         n.strip() for n in
         [*(details.get("actresses_cn") or []), *(details.get("actresses") or [])]
         if isinstance(n, str))
     actresses = _uniq(t for t in (_hashtag(x) for x in actress_names) if t)
-    genres = _uniq(t for t in (_hashtag(x) for x in details.get("genres") or []) if t)
-    badges = _uniq(t for t in (_hashtag(x) for x in details.get("badges") or []) if t)
+    from utils.versions import split_tags
+    content, versions = split_tags([*(details.get("genres") or []), *(details.get("badges") or [])])
+    genres = _uniq(t for t in (_hashtag(x) for x in content) if t)
+    badges = _uniq(t for t in (_hashtag(x) for x in versions) if t)
 
     if not code and not intro:
         return ""  # nothing to show: caller falls back to a bold title
@@ -1399,6 +1404,8 @@ def extract_getav_details(data, url, family=None):
     if details["code"] and title.upper().startswith(details["code"]):
         title = title[len(details["code"]):]
     details["title"] = title.strip()
+    if data.get("descriptionZh"):
+        details["synopsis"] = str(data["descriptionZh"]).strip()
 
     names = []
     stars = data.get("stars")
@@ -1548,6 +1555,9 @@ _SUBTITLE_FORCE_STYLE = (
 
 def _escape_filter_path(path):
     """Escape a path for use inside a filtergraph argument."""
+    if os.name == "nt":
+        path = path.replace(chr(92), "/").replace(":", chr(92) * 2 + ":")
+        return path.replace("'", chr(92) * 3 + "'")
     return path.replace("\\", "\\\\").replace(":", "\\:").replace("'", "\\'")
 
 
@@ -1580,6 +1590,18 @@ def _burn_env():
     return env
 
 
+async def mux_subtitles_to_mp4(src, dst, subtitle_path):
+    flags = ["-f", "concat", "-safe", "0", "-fflags", "+genpts"] if _is_concat_list(src) else []
+    await _run_ffmpeg([
+        "ffmpeg", "-y", "-loglevel", "error", *flags, "-i", src, "-i", subtitle_path,
+        "-map", "0:v:0", "-map", "0:a?", "-map", "1:s:0", "-c", "copy",
+        "-c:s", "mov_text", "-metadata:s:s:0", "language=zho",
+        "-disposition:s:0", "default", "-movflags", "+faststart", dst,
+    ], timeout_s=BURN_TIMEOUT_S)
+    if not os.path.isfile(dst) or not os.path.getsize(dst):
+        raise MissAVError("软字幕封装未生成 MP4")
+
+
 async def burn_subtitles_to_mp4(src, dst, subtitle_path, task_id=None):
     """Re-encode TS -> MP4 with Chinese subtitles rendered INTO the frame.
 
@@ -1608,9 +1630,11 @@ async def burn_subtitles_to_mp4(src, dst, subtitle_path, task_id=None):
         "burn.start task=%s input_bytes=%d threads=%d preset=%s crf=%d",
         task_id, input_bytes, threads, BURN_PRESET, BURN_CRF,
     )
+    burn_env = None
     try:
         async with _burn_slots:
-            await _run_ffmpeg(env=_burn_env(), args=[
+            burn_env = _burn_env()
+            await _run_ffmpeg(env=burn_env, args=[
                 "ffmpeg", "-y", "-loglevel", "error",
                 *(["-f", "concat", "-safe", "0", "-fflags", "+genpts"]
                   if _is_concat_list(src) else []),
@@ -1627,6 +1651,9 @@ async def burn_subtitles_to_mp4(src, dst, subtitle_path, task_id=None):
             time.monotonic() - started,
         )
         raise
+    finally:
+        if burn_env is not None:
+            shutil.rmtree(burn_env["XDG_CACHE_HOME"], ignore_errors=True)
     if not os.path.isfile(dst) or os.path.getsize(dst) == 0:
         raise MissAVError("ffmpeg 未产出有效 MP4")
     logger.info(
@@ -2217,12 +2244,16 @@ async def _download_hls_core(m3u8_url, dest_path, referer_host, info, details,
 
         burn_sub = subtitle_path or subtitle_track_path
         if burn_sub:
-            await _report(0, 1, "burn")
+            soft = os.getenv("SUBTITLE_MODE", "burn").lower() == "soft"
+            await _report(0, 1, "mux" if soft else "burn")
             try:
-                await burn_subtitles_to_mp4(concat_list, dest_path, burn_sub, task_id=task_id)
+                if soft:
+                    await mux_subtitles_to_mp4(concat_list, dest_path, burn_sub)
+                else:
+                    await burn_subtitles_to_mp4(concat_list, dest_path, burn_sub, task_id=task_id)
             except MissAVError:
                 # a broken subtitle/font must never lose the video itself
-                logger.warning("字幕烧录失败，回退无字幕封装", exc_info=True)
+                logger.warning("字幕处理失败，回退无字幕封装", exc_info=True)
                 await remux_to_mp4(concat_list, dest_path)
         else:
             await remux_to_mp4(concat_list, dest_path)

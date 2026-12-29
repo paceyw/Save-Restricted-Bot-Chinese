@@ -23,6 +23,7 @@ found — callers keep the original text untouched in that case. A user
 import re
 
 from utils.missav import _hashtag
+from utils.versions import split_tags
 
 # 旧双名格式：「中文名 (日文名)」（build_caption v2 之前的产物）
 _LEGACY_PAIR_SCAN = re.compile(r'([^\s、，,／/|·]+)\s*\(([^()]+)\)')
@@ -148,6 +149,7 @@ def parse_details(text):
         remainder = remainder.replace(f'#{tag}', '', 1)
     genres.extend(t for t in (x.strip() for x in bare_tags) if t)
 
+    genres, badges = split_tags(genres + badges, [remainder])
     details = {
         'code': code,
         'title': '',

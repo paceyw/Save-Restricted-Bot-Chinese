@@ -176,6 +176,8 @@ python3 main.py
 | `LOG_GROUP` | — | `0` | 投递/日志频道 Chat ID（`-100...`），提取文件发到该频道，须将机器人加入并授予发帖权限；`0` 不启用 |
 | `YT_COOKIES` | — | 空 | YouTube 下载 cookie（Netscape 格式文本） |
 | `INSTA_COOKIES` | — | 空 | Instagram 下载 cookie |
+| `X_COOKIES` | — | 空 | X/Twitter 登录 cookie（Netscape 格式文本）；公开推文可留空，敏感内容/受保护账号需含 `auth_token` 与 `ct0` |
+| `X_MAX_HEIGHT` | — | `1080` | X 视频清晰度上限；`0` = 不限制（4K 可能触发大文件分片） |
 | `FREEMIUM_LIMIT` | — | `0` | 免费用户单批链接数上限；`0` = 关闭免费使用（提示联系管理员订阅） |
 | `PREMIUM_LIMIT` | — | `500` | 付费用户单批链接数上限 |
 | `BATCH_INTERVAL` | — | `10` | `/batch` `/single` 循环的自适应间隔上限（秒） |
@@ -203,7 +205,7 @@ python3 main.py
 
 ### Cookie 获取方法
 
-下载 YouTube/Instagram cookie 需用浏览器扩展（如 Chrome 的 "Get cookies.txt LOCALLY"）导出 Netscape 格式 cookie 文件，将内容粘贴到对应环境变量。
+下载 YouTube、Instagram、X/Twitter cookie 都可用浏览器扩展（如 Chrome 的 "Get cookies.txt LOCALLY"）导出 Netscape 格式 cookie 文件，再把文件内容粘贴到对应环境变量。X 的登录态至少需要 `auth_token` 与 `ct0` 两项；Cookie 等同账号凭据，不要提交到 Git。
 
 ---
 
@@ -248,3 +250,14 @@ docker compose exec -T mongo mongodump --archive --gzip \
 - [ ] `/help` 显示分页帮助
 - [ ] `/settings` 弹出设置按钮面板
 - [ ] （管理员）`/add <ID> <时长> <单位>` 可添加会员
+
+## 中文资料与字幕升级
+
+1. 在 Compose 使用的 .env 中配置 README 的可选项。FANZA 与 DeepL 默认关闭，密钥仅写入部署环境。默认转发会把识别出的番号发往外部资料站点。需要关闭时设置 `CATALOG_ENABLED=0`。
+2. 应用前运行 `docker compose config --quiet`，再运行 `docker compose up -d --build`。更新会中断内存中的任务，先等待队列清空。
+3. 容器内访问 `/healthz` 检查进程，访问 `/readyz` 检查插件启动、Telegram 连接状态及 MongoDB ping。未就绪返回 503。
+4. 用自己的测试媒体检查私聊 X 直发、单条及相册说明、手写覆盖和多番号跳过。软字幕需在实际客户端上验证显示、分片和同步，必要时改回 `SUBTITLE_MODE=burn`。
+
+同番号查询共享一个运行中的任务。内存最多缓存 512 项，完整结果保留 1 小时，部分结果或空结果保留 90 秒。MongoDB 复用 av_code 快照。外部来源并行等待最多 3 秒，整次资料查询等待最多 9 秒，超时后保留原转发流程。已启动的同步网络请求可能在后台继续到各自超时。
+
+从仓库根目录运行 `python -m pytest tests -q`。Windows 上运行清理脚本测试需 Git Bash。真实字幕测试需要 FFmpeg 和 FFprobe。查询合并回归可单独运行 `python -m pytest tests/test_catalog.py -k thousand -q`。

@@ -176,6 +176,7 @@ def batch_module(monkeypatch):
 
     encrypt = types.ModuleType("utils.encrypt")
     encrypt.dcs = dcs
+    encrypt.ecs = ecs
     monkeypatch.setitem(sys.modules, "utils.encrypt", encrypt)
 
     shared_client = types.ModuleType("shared_client")

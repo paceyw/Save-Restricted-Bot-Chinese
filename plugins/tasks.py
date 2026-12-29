@@ -76,6 +76,7 @@ def _promote_non_subtitle_task(queue, task):
     while True:
         try:
             pending.append(queue.get_nowait())
+            queue.task_done()  # put_nowait below registers the item again
         except asyncio.QueueEmpty:
             break
     for i, candidate in enumerate(pending):
@@ -130,6 +131,7 @@ def create_task(uid, task_type, total, **params):
     tid = f'task_{uid}_{int(time.time())}_{_BOOT_NONCE}{_TASK_SEQ:03d}'
     task = {
         'id': tid,
+        'sequence': _TASK_SEQ,
         'uid': uid,
         'type': task_type,         # 'batch_links' | 'single' | 'merge' | 'batch_count' | 'dl' | 'adl'
         'status': 'queued',        # 'queued' | 'running' | 'done' | 'failed' | 'cancelled'
@@ -276,7 +278,7 @@ def get_user_tasks(uid):
     """Return all tasks for a user, newest first."""
     return sorted(
         [t for t in TASKS.values() if t['uid'] == uid],
-        key=lambda t: t['created_at'], reverse=True
+        key=lambda t: (t['created_at'], t.get('sequence', 0)), reverse=True
     )
 
 def get_queue_size(uid):

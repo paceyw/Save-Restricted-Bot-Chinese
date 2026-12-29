@@ -68,7 +68,15 @@ async def main():
     logger.info("bot main starting")
     await init_db_indexes()
 
-    health = HealthServer(port=int(os.environ.get("PORT", "5000")))
+    initialized = False
+
+    async def check_ready():
+        if not initialized or not app.is_connected:
+            return False
+        from utils.func import db
+        return (await db.command("ping")).get("ok") == 1
+
+    health = HealthServer(port=int(os.environ.get("PORT", "5000")), check_ready=check_ready)
     await health.start()
 
     stop = asyncio.Event()
@@ -85,9 +93,11 @@ async def main():
         # (previously it only refreshed when an admin ran /set)
         from plugins.start import apply_bot_menu
         await apply_bot_menu(app)
+        initialized = True
         await stop.wait()
         logger.info("shutdown signal received")
     finally:
+        initialized = False
         await health.stop()
         await stop_clients()
 

@@ -171,6 +171,8 @@ def ytdl(monkeypatch):
     config = types.ModuleType("config")
     config.INSTA_COOKIES = ""
     config.YT_COOKIES = ""
+    config.X_COOKIES = ""
+    config.X_MAX_HEIGHT = 1080
     config.MISSAV_MIRRORS = None
     config.GETAV_MIRRORS = None
     config.MISSAV_SEGMENT_CONCURRENCY = 8
@@ -208,7 +210,7 @@ def ytdl(monkeypatch):
 
 def _drive(ytdl, monkeypatch, text):
     """Drive run_dl (the queue worker's site router) with a /dl command text."""
-    calls = {"missav": [], "getav": [], "video": []}
+    calls = {"missav": [], "getav": [], "video": [], "twitter": []}
 
     async def fake_missav(message, url, hosts, task_id=None, want_subtitle=False):
         calls["missav"].append((url, want_subtitle))
@@ -220,9 +222,13 @@ def _drive(ytdl, monkeypatch, text):
     async def fake_video(message, url, cookies, check_duration_and_size=False, task_id=None):
         calls["video"].append(url)
 
+    async def fake_twitter(message, url, task_id=None):
+        calls["twitter"].append(url)
+
     monkeypatch.setattr(ytdl, "process_missav", fake_missav)
     monkeypatch.setattr(ytdl, "process_getav", fake_getav)
     monkeypatch.setattr(ytdl, "process_video", fake_video)
+    monkeypatch.setattr(ytdl, "process_twitter", fake_twitter)
     parts = text.split()
     want_sub = "-sub" in parts[1:]
     url = next((p for p in parts[1:] if p != "-sub"), "")
@@ -291,6 +297,27 @@ def test_youtube_and_generic_routing_unchanged(ytdl, monkeypatch):
     assert calls["video"] == ["https://example.com/video"]
 
 
+@pytest.mark.parametrize("url", [
+    "https://x.com/NASA/status/2039473910987534599",
+    "https://twitter.com/NASA/status/2039473910987534599",
+    "https://mobile.twitter.com/NASA/status/2039473910987534599",
+    "https://x.com/i/web/status/2039473910987534599",
+    "https://t.co/abc123",
+])
+def test_x_url_routed_to_process_twitter(ytdl, monkeypatch, url):
+    calls = _drive(ytdl, monkeypatch, f"/dl {url}")
+    assert calls["twitter"] == [url]
+    assert calls["video"] == []
+    assert calls["missav"] == []
+
+
+def test_x_sub_flag_warns_and_keeps_x_route(ytdl, monkeypatch):
+    calls = _drive(ytdl, monkeypatch,
+                   "/dl -sub https://x.com/NASA/status/2039473910987534599")
+    assert calls["twitter"] == ["https://x.com/NASA/status/2039473910987534599"]
+    assert calls["video"] == []
+
+
 def test_missav_category_url_falls_through_to_generic(ytdl, monkeypatch):
     # dm278/chinese-subtitle is a listing, not a video — must NOT hit missav
     calls = _drive(ytdl, monkeypatch, "/dl https://missav.ai/dm278/chinese-subtitle")
@@ -307,6 +334,9 @@ def test_host_in_matches_domain_subdomains_and_bare_hosts(ytdl):
     assert ytdl._host_in("https://youtu.be/x", *yt)
     assert ytdl._host_in("youtu.be/x", *yt)  # scheme-less paste keeps routing
     assert ytdl._host_in("https://www.instagram.com/reel/x/", "instagram.com")
+    assert ytdl._host_in("https://x.com/user/status/123", *ytdl.X_HOSTS)
+    assert ytdl._host_in("https://mobile.twitter.com/user/status/123", *ytdl.X_HOSTS)
+    assert ytdl._host_in("https://t.co/abc", *ytdl.X_HOSTS)
 
 
 def test_host_in_rejects_lookalike_hosts(ytdl):
@@ -321,6 +351,8 @@ def test_host_in_rejects_lookalike_hosts(ytdl):
     assert not ytdl._host_in("javascript://youtube.com/watch?v=x", *yt)
     # \ in authority: urlparse says youtube.com, WHATWG/requests say evil.com
     assert not ytdl._host_in("https://evil.com\\@youtube.com/x", *yt)
+    assert not ytdl._host_in("https://x.com.evil.com/status/123", *ytdl.X_HOSTS)
+    assert not ytdl._host_in("https://fakex.com/status/123", *ytdl.X_HOSTS)
 
 
 def test_run_dl_youtube_insta_and_lookalike_routing(ytdl, monkeypatch):
@@ -360,13 +392,16 @@ def test_run_adl_cookie_routing(ytdl, monkeypatch):
     monkeypatch.setattr(ytdl, "process_audio", fake_audio)
     monkeypatch.setattr(ytdl, "INSTA_COOKIES", "insta")
     monkeypatch.setattr(ytdl, "YT_COOKIES", "yt")
+    monkeypatch.setattr(ytdl, "X_COOKIES", "xcookie")
 
     asyncio.run(ytdl.run_adl(None, "https://www.instagram.com/reel/x"))
     asyncio.run(ytdl.run_adl(None, "https://youtu.be/x"))
+    asyncio.run(ytdl.run_adl(None, "https://x.com/user/status/123"))
     asyncio.run(ytdl.run_adl(None, "https://evil.com/?u=instagram.com"))
     assert calls == [
         ("https://www.instagram.com/reel/x", "insta"),
         ("https://youtu.be/x", "yt"),
+        ("https://x.com/user/status/123", "xcookie"),
         ("https://evil.com/?u=instagram.com", None),
     ]
 
@@ -873,6 +908,7 @@ class _FakeSemaphore:
 def _drive_hls_site(ytdl, monkeypatch, stages):
     """Run _process_hls_site with a fake downloader emitting the given
     (done, total, stage) progress events and a stubbed upload tail."""
+    monkeypatch.setattr(ytdl, "enrich_details", lambda *args: None)
     sent = {"album": []}
 
     async def fake_downloader(url, path, *, hosts, concurrency, progress,
@@ -939,3 +975,25 @@ def test_dl_usage_mentions_missav_for_sub(ytdl, monkeypatch):
     asyncio.run(ytdl.dl_handler(None, msg))
     usage = next(r for r in msg.replies if "用法" in r)
     assert "getav" in usage and "missav" in usage
+
+
+def test_direct_x(ytdl, monkeypatch):
+    seen = []
+
+    async def enqueue(uid, message, urls, sub):
+        seen.extend(urls)
+    monkeypatch.setattr(ytdl, "_enqueue_dl_tasks", enqueue)
+    for url in ("https://x.com/user/status/123?s=21", "twitter.com/i/web/status/456", "https://t.co/test"):
+        assert asyncio.run(ytdl.route_x_link(_FakeMessage(url)))
+    assert seen == ["https://x.com/user/status/123", "https://twitter.com/i/web/status/456", "https://t.co/test"]
+    for text in ("hello", "/dl https://x.com/user/status/12", "https://x.com/abc",
+                 "https://x.com/user/status/123 more", "https://x.com.example.com/user/status/1"):
+        assert not asyncio.run(ytdl.route_x_link(_FakeMessage(text)))
+
+
+def test_direct_x_reaches_real_enqueue_helper(ytdl, monkeypatch):
+    state = _queue_state(monkeypatch)
+    msg = _FakeMessage("https://x.com/abc/status/123?s=46")
+    assert asyncio.run(ytdl.route_x_link(msg))
+    assert len(state["created"]) == 1
+    assert state["created"][0]["url"] == "https://x.com/abc/status/123"

@@ -20,6 +20,7 @@ import time
 import asyncio
 import random
 import string
+import glob
 import requests
 import logging
 import math
@@ -76,6 +77,8 @@ from config import (
     MISSAV_MIRRORS,
     MISSAV_SEGMENT_CONCURRENCY,
     PROGRESS_MIN_INTERVAL,
+    X_COOKIES,
+    X_MAX_HEIGHT,
     YT_COOKIES,
 )
  
@@ -112,13 +115,23 @@ def _task_result(task_id, result):
 
 
 UPLOAD_HEADER = "**⬆️ 上传中**"
+
+X_HOSTS = ("x.com", "twitter.com", "t.co")
+X_COVER_DOMAINS = ("twimg.com",)
+X_STATUS_RE = re.compile(
+    r"https?://(?:www\.|mobile\.|m\.)?(?:x\.com|twitter\.com)/"
+    r"(?:i/web/)?(?:[^/?#]+/)?status(?:es)?/(?P<id>\d+)",
+    re.IGNORECASE,
+)
  
 def d_thumbnail(thumbnail_url, save_path, timeout=(5, 20), max_bytes=10 * 1024 * 1024):
     # review (SSRF medium): og:image / movie-JSON covers are page-controlled.
     # Scheme + private-host + registered-domain allowlist, else drop the
     # cover — _resolve_cover falls back to a video screenshot.
     if not cover_url_allowed(thumbnail_url,
-                             (*_MISSAV_DEFAULT_MIRRORS, *_GETAV_DEFAULT_MIRRORS)):
+                             (*_MISSAV_DEFAULT_MIRRORS,
+                              *_GETAV_DEFAULT_MIRRORS,
+                              *X_COVER_DOMAINS)):
         logger.info("cover host not allowed, dropping thumbnail: %s",
                     thumbnail_url[:80])
         return None
@@ -332,6 +345,8 @@ async def run_adl(message, url, task_id=None):
         await process_audio(message, url, cookies_env_var=INSTA_COOKIES, task_id=task_id)
     elif _host_in(url, "youtube.com", "youtu.be"):
         await process_audio(message, url, cookies_env_var=YT_COOKIES, task_id=task_id)
+    elif _host_in(url, *X_HOSTS):
+        await process_audio(message, url, cookies_env_var=X_COOKIES, task_id=task_id)
     else:
         await process_audio(message, url, task_id=task_id)
 
@@ -366,6 +381,7 @@ async def dl_handler(client, message):
     if len(parts) < 2:
         await message.reply_text(
             "**用法：** `/dl <video-link>`\n"
+            "X/Twitter：`/dl https://x.com/<用户>/status/<推文ID>`（多视频推文逐个发送）\n"
             "中文字幕烧录：`/dl -sub <getav或missav链接>`（需完整重编码，耗时较长）\n"
             "番号搜索：`/search SSIS-405`，或直接发送番号文本\n\n"
             "请提供有效的视频链接！")
@@ -625,6 +641,19 @@ async def missav_version_callback(client, query):
     await _enqueue_dl_tasks(uid, prompt['message'],
                             [v[1] for v in picks],
                             want_subtitle=prompt['want_subtitle'])
+
+
+async def route_x_link(message):
+    url = (message.text or "").strip()
+    if not re.match(r"^https?://", url, re.I):
+        url = "https://" + url
+    match = X_STATUS_RE.match(url)
+    if match and re.fullmatch(r"/?(?:[?#]\S*)?", url[match.end():]) and not re.search(r"\s", url):
+        url = url[:match.end()]
+    elif not re.fullmatch(r"https?://t\.co/[A-Za-z0-9]+", url, re.I):
+        return False
+    await _enqueue_dl_tasks(message.from_user.id, message, [url], False)
+    return True
 
 
 async def _enqueue_dl_tasks(uid, message, urls, want_subtitle):
@@ -1127,10 +1156,12 @@ async def _search_dl_route(prompt, uid, picked, want):
 async def _ask_search_burn(prompt, picked, detected):
     """检测到外挂字幕且用户未表态：询问是否烧录（内嵌）进视频。"""
     prompt["_awaiting_burn"] = detected
+    soft = os.getenv("SUBTITLE_MODE", "burn").lower() == "soft"
     label = ("getav 官方中文字幕" if detected == "getav"
              else "HLS 外挂字幕轨")
+    question = "是否封装为可选字幕轨" if soft else "是否烧录（内嵌）到视频"
     markup = InlineKeyboardMarkup([
-        [InlineKeyboardButton("🔥 烧录字幕并下载",
+        [InlineKeyboardButton("封装软字幕并下载" if soft else "🔥 烧录字幕并下载",
                               callback_data=f"srchburn:{prompt['token']}:yes")],
         [InlineKeyboardButton("⬇️ 不烧录，直接下载",
                               callback_data=f"srchburn:{prompt['token']}:no")],
@@ -1141,7 +1172,7 @@ async def _ask_search_burn(prompt, picked, detected):
         prompt,
         f"✅ 已选择：{picked['title'][:80]}\n"
         f"来源：{picked.get('source', 'missav')}\n"
-        f"🎯 检测到外挂字幕（{label}），是否烧录（内嵌）到视频？\n"
+        f"🎯 检测到外挂字幕（{label}），{question}？\n"
         "__（也可在预览网页确认原视频自带字幕情况）__",
         markup)
 
@@ -1269,7 +1300,7 @@ async def search_action_callback(client, query):
         prompt["_gav_data"] = data  # 询问回调恢复时免二次请求
         if getav_has_zh_subtitle(data):
             detected = "getav"
-    elif source != "avsea":
+    elif source != "avsea" and not want_subtitle:
         try:
             if await probe_missav_subtitle(picked["href"]):
                 detected = "missav"
@@ -1402,6 +1433,10 @@ async def run_dl(message, url, want_subtitle=False, task_id=None, source_url=Non
         await process_video(message, url, INSTA_COOKIES, check_duration_and_size=False, task_id=task_id)
     elif _host_in(url, "youtube.com", "youtu.be"):
         await process_video(message, url, YT_COOKIES, check_duration_and_size=True, task_id=task_id)
+    elif _host_in(url, *X_HOSTS):
+        if want_subtitle:
+            await message.reply_text("**__-sub 仅支持 getav/missav 视频页，X 视频忽略该参数__**")
+        await process_twitter(message, url, task_id=task_id)
     else:
         if want_subtitle:
             await message.reply_text("**__-sub 仅支持 getav/missav 视频页，忽略该参数__**")
@@ -1454,8 +1489,10 @@ def build_ytdlp_caption(info, title, width=0, height=0, duration=0,
                 break
         return out
 
-    tags = hashtags("tags")
-    cats = hashtags("categories")
+    from utils.versions import split_tags
+    content, versions = split_tags(hashtags("tags") + hashtags("categories"))
+    tags = ["#" + t for t in content[:10]]
+    cats = ["#" + v for v in versions]
 
     blocks = []
     if title:
@@ -1487,6 +1524,208 @@ def build_ytdlp_caption(info, title, width=0, height=0, duration=0,
         blocks[-1] = "\n".join(tag_lines)
         rendered = "\n\n".join(blocks)
     return rendered[:max_len]
+
+
+def _extract_x_status_id(url):
+    if not url:
+        return None
+    normalized = url if "://" in url else "https://" + url.lstrip()
+    match = X_STATUS_RE.search(normalized.replace("\\", "/"))
+    return match.group("id") if match else None
+
+
+def _write_x_cookie_file(cookies):
+    if not cookies or not str(cookies).strip():
+        return None
+    with tempfile.NamedTemporaryFile(
+        delete=False, mode="w", suffix=".txt", encoding="utf-8"
+    ) as cookie_file:
+        cookie_file.write(str(cookies))
+        return cookie_file.name
+
+
+def _download_x_info(url, ydl_opts):
+    with _require_yt_dlp().YoutubeDL(ydl_opts) as ydl:
+        return ydl.extract_info(url, download=True)
+
+
+def _x_is_video_entry(entry):
+    if not isinstance(entry, dict):
+        return False
+    if str(entry.get("ext") or "").lower() in ("mp4", "m4v", "mov", "webm", "mkv"):
+        return True
+    if entry.get("vcodec") not in (None, "none"):
+        return True
+    for fmt in entry.get("formats") or []:
+        if not isinstance(fmt, dict):
+            continue
+        if fmt.get("vcodec") not in (None, "none"):
+            return True
+    return False
+
+
+def _x_entries(info):
+    if not isinstance(info, dict):
+        return []
+    raw_entries = info.get("entries")
+    if raw_entries is None:
+        return [info] if _x_is_video_entry(info) else []
+    return [
+        entry for entry in raw_entries
+        if entry and _x_is_video_entry(entry)
+    ]
+
+
+def _x_thumbnail(info):
+    if not isinstance(info, dict):
+        return None
+    thumbnail = info.get("thumbnail")
+    if thumbnail:
+        return thumbnail
+    thumbnails = info.get("thumbnails") or []
+    candidates = [
+        item for item in thumbnails
+        if isinstance(item, dict) and item.get("url")
+    ]
+    if not candidates:
+        return None
+    best = max(
+        candidates,
+        key=lambda item: (item.get("width") or 0) * (item.get("height") or 0),
+    )
+    return best.get("url")
+
+
+def _x_entry_meta(parent, entry):
+    meta = {key: value for key, value in parent.items() if key != "entries"}
+    for key, value in entry.items():
+        if value not in (None, [], {}, ""):
+            meta[key] = value
+    return meta
+
+
+def _x_local_file(download_dir, tweet_key, entry):
+    entry_id = str(entry.get("id") or "")
+    pattern = (
+        os.path.join(download_dir, f"x_{tweet_key}_{entry_id}.*")
+        if entry_id else os.path.join(download_dir, f"x_{tweet_key}_*")
+    )
+    candidates = [
+        path for path in glob.glob(pattern)
+        if os.path.isfile(path)
+        and os.path.splitext(path)[1].lower() in (".mp4", ".m4v", ".mov", ".webm", ".mkv")
+    ]
+    return candidates[0] if candidates else None
+
+
+def _x_cookie_hint(error_text):
+    if X_COOKIES and str(X_COOKIES).strip():
+        return ""
+    lowered = (error_text or "").lower()
+    if any(word in lowered for word in ("login", "authentication", "cookie", "nsfw", "age-restricted")):
+        return "\n\n该推文可能需要登录态：配置 X_COOKIES（浏览器导出的 Netscape 格式 Cookie）后重试。"
+    return ""
+
+
+async def process_twitter(message, url, task_id=None):
+    """Download an X/Twitter post through yt-dlp.
+
+    yt-dlp's Twitter extractor already handles public tweets, t.co short
+    links, GIFs and multi-video posts.  It needs a logged-in cookie for
+    sensitive posts and some protected accounts, so X_COOKIES is passed as
+    a temporary cookie jar rather than a browser profile.  A tweet with
+    several videos is a yt-dlp playlist; each entry is uploaded as its own
+    video so Telegram's media-group ordering and duration rules cannot
+    turn the result into one confusing, non-playable file.
+    """
+    logger.info("Received X link: %s", url)
+    if task_id:
+        download_dir = task_downloads_dir(task_id)
+    else:
+        download_dir = os.path.join(_WORKDIR, "downloads")
+        os.makedirs(download_dir, exist_ok=True)
+
+    tweet_key = _extract_x_status_id(url) or get_random_string(10)
+    temp_cookie_path = _write_x_cookie_file(X_COOKIES)
+    outtmpl = os.path.join(download_dir, f"x_{tweet_key}_%(id)s.%(ext)s")
+    if X_MAX_HEIGHT:
+        format_selector = f"best[height<={X_MAX_HEIGHT}]/best"
+    else:
+        format_selector = "best"
+    ydl_opts = {
+        "format": format_selector,
+        "outtmpl": outtmpl,
+        "merge_output_format": "mp4",
+        "cookiefile": temp_cookie_path,
+        "quiet": True,
+        "no_warnings": True,
+        "overwrites": True,
+    }
+
+    progress_message = None
+    uploaded = 0
+    try:
+        progress_message = await message.reply_text("**__正在解析 X 视频...__**")
+        _report_task(task_id, "X 视频解析中...")
+        info = await asyncio.to_thread(_download_x_info, url, ydl_opts)
+        entries = _x_entries(info)
+        if not entries:
+            await message.reply_text("**__这条推文没有可下载的视频（可能只有图片或已被删除）。__**")
+            _task_result(task_id, "❌ 推文没有可下载的视频")
+            return
+
+        if len(entries) > 1:
+            try:
+                await progress_message.edit_text(
+                    f"**__检测到 {len(entries)} 个视频，正在下载...__**"
+                )
+            except Exception:
+                pass
+        _report_task(task_id, f"X 视频下载完成，准备上传 {len(entries)} 个...")
+        try:
+            await progress_message.edit_text(
+                f"**__X 视频已下载，开始上传（共 {len(entries)} 个）...__**"
+            )
+        except Exception:
+            pass
+
+        for index, entry in enumerate(entries, 1):
+            local_file = _x_local_file(download_dir, tweet_key, entry)
+            if not local_file:
+                logger.warning("X video file missing for entry %s", entry.get("id"))
+                continue
+            meta = _x_entry_meta(info, entry)
+            title = entry.get("title") or info.get("title") or f"X 视频 {index}"
+            thumbnail_url = _x_thumbnail(entry) or _x_thumbnail(info)
+            if len(entries) > 1:
+                _report_task(task_id, f"X 上传中 {index}/{len(entries)}...")
+            await _finalize_and_upload(
+                message,
+                local_file,
+                title,
+                thumbnail_url,
+                progress_message if index == 1 else None,
+                extra_meta=meta,
+                task_id=task_id,
+            )
+            uploaded += 1
+
+        if uploaded == 0:
+            raise RuntimeError("下载完成后没有找到可上传的视频文件")
+        if len(entries) > 1:
+            _task_result(task_id, f"✅ X 视频上传完成（{uploaded}/{len(entries)} 个）")
+    except Exception as error:
+        logger.exception("X video download failed")
+        hint = _x_cookie_hint(str(error))
+        await message.reply_text(f"**__X 视频下载失败：{str(error)[:400]}{hint}__**")
+        _task_result(task_id, f"❌ X 视频失败：{str(error)[:80]}")
+    finally:
+        await _safe_delete(progress_message)
+        if temp_cookie_path and os.path.exists(temp_cookie_path):
+            os.remove(temp_cookie_path)
+        for leftover in glob.glob(os.path.join(download_dir, f"x_{tweet_key}_*")):
+            if os.path.isfile(leftover):
+                _remove_quiet(leftover)
 
 
 async def _finalize_and_upload(message, download_path, title, thumbnail_url,
@@ -1711,6 +1950,9 @@ async def _run_hls_download(message, url, hosts, progress_message, downloader, s
     download_path = os.path.join(download_dir, f"{get_random_string()}.mp4")
 
     async def progress(done, total, stage):
+        if stage == "mux":
+            _report_task(task_id, "正在封装中文字幕轨…")
+            return
         if stage == "burn":
             # 慢车道：下载+合并已完成，烧录改在独立 BURN 信号量上排队，
             # job 槽即刻让出（幂等，_burn_notified 只管一次文案提示）。
@@ -1884,10 +2126,9 @@ async def _split_video_parts(video_path, duration, part_size=int(1.8 * 1024 * 10
         proc = await asyncio.create_subprocess_exec(
             "ffmpeg", "-y", "-loglevel", "error",
             "-i", video_path,
-            # v+a only: embedded mov_text subtitle tracks must not ride
-            # into segment parts (mov_text + segment muxer is fragile;
-            # >2GB getav parts ship without the soft-subs on purpose)
-            "-map", "0:v", "-map", "0:a", "-c", "copy",
+            "-map", "0:v", "-map", "0:a?",
+            *(["-map", "0:s?"] if os.getenv("SUBTITLE_MODE", "burn").lower() == "soft" else []),
+            "-c", "copy",
             "-f", "segment",
             "-segment_times", ",".join(str(t) for t in times),
             "-reset_timestamps", "1",

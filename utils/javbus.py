@@ -231,10 +231,12 @@ def parse_javbus_page(html):
     if m:
         cover = html_unescape(m.group(1)).strip()
 
-    if not any((title, studio, release_date, cover, genres, actresses)):
+    synopsis = _clean(_find_label(rows, "简介", "簡介", "剧情介绍", "あらすじ"))
+    if not any((title, studio, release_date, cover, genres, actresses, synopsis)):
         return None
     return {
         "title": title,
+        **({"synopsis": synopsis} if synopsis else {}),
         "studio": studio,
         "release_date": release_date,
         "genres": genres,
@@ -448,6 +450,10 @@ def fetch_javlibrary_meta(code):
         if not html or 'id="video_title"' not in html:
             return None
 
+    heading = _JL_TITLE_RE.search(html)
+    if not heading or not re.search(r"(?<![A-Z0-9])" + re.escape(code) + r"(?![A-Z0-9])",
+                                    _strip_tags(heading.group(1)), re.I):
+        return None
     meta = parse_javlibrary_page(html)
     if meta is None:
         return None
@@ -572,7 +578,7 @@ def _enrich_details(details, url):
         snapshot = avdict.code_meta_load(code)
         if snapshot:
             for key, value in snapshot.items():
-                if not details.get(key):
+                if key not in ("badges", "categories") and not details.get(key):
                     details[key] = value
             replay = details.get("genres")
             if isinstance(replay, list) and replay:

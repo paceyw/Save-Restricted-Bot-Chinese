@@ -185,15 +185,19 @@ def _has_active_tasks(user_tasks):
 
 @main_bot.on_message(filters.text & filters.private & ~login_in_progress & ~filters.command([
     'start', 'batch', 'cancel', 'login', 'logout', 'stop', 'set',
-    'pay', 'redeem', 'gencode', 'single', 'generate', 'keyinfo', 'encrypt', 'decrypt', 'keys', 'setbot', 'rembot', 'merge', 'tasks', 'search']))
+    'pay', 'redeem', 'gencode', 'single', 'generate', 'keyinfo', 'encrypt', 'decrypt', 'keys', 'setbot', 'rembot', 'merge', 'tasks', 'search', 'dl', 'adl']))
 async def text_handler(c, m):
     uid = m.from_user.id
     if uid not in pending_flows:
-        # 纯文本路径（issue #16）：非 URL 的番号（SSIS-405 / fc2ppv 123 等）
-        # 直接进 missav 搜索卡片流程；其余纯文本维持静默忽略。
+        # 设置输入优先；单条 X 链接直接入队，其他文字交给番号搜索。
         try:
-            from plugins.ytdl import route_code_search
+            from plugins.ytdl import route_code_search, route_x_link
+            from plugins.settings import active_conversations
         except (ImportError, AttributeError):
+            return
+        if uid in active_conversations:
+            return m.continue_propagation()
+        if await route_x_link(m):
             return
         await route_code_search(m)
         return

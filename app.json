@@ -64,6 +64,16 @@
       "value": "",
       "required": false
     },
+    "X_COOKIES": {
+      "description": "Cookies for X/Twitter downloads (Netscape format; include auth_token and ct0)",
+      "value": "",
+      "required": false
+    },
+    "X_MAX_HEIGHT": {
+      "description": "Maximum X video height (default 1080; 0 means unlimited)",
+      "value": "1080",
+      "required": false
+    },
     "FREEMIUM_LIMIT": {
       "description": "Limit for freemium users (in MB or desired unit)",
       "value": "0",

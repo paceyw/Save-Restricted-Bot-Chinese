@@ -68,8 +68,8 @@ def _log_dir():
     # shared_client resolves workdir from TMPDIR (/data/tmp -> /data); the
     # log dir is the volume root's logs/ so it survives container restarts.
     base = os.environ.get("TMPDIR", os.getcwd())
-    if base.endswith("/tmp"):
-        base = base[:-4]
+    if os.path.basename(base) == "tmp":
+        base = os.path.dirname(base)
     return os.path.join(base, "logs")
 
 

@@ -47,6 +47,12 @@ IV_KEY       = _required_key("IV_KEY")  # decryption key
 # ─── COOKIES HANDLING ───────────────────────────────────────────────────────────
 YT_COOKIES   = os.getenv("YT_COOKIES", YTUB_COOKIES)
 INSTA_COOKIES = os.getenv("INSTA_COOKIES", INST_COOKIES)
+# X/Twitter 的敏感内容、受保护推文需要登录态；留空只能用匿名可访问的公开推文。
+X_COOKIES    = os.getenv("X_COOKIES", "")
+
+# X 视频清晰度上限：1080 默认兼顾清晰度与磁盘/Telegram 2GB 上限；0 表示不限。
+_X_MAX_HEIGHT = int(os.getenv("X_MAX_HEIGHT", "1080") or "1080")
+X_MAX_HEIGHT = 0 if _X_MAX_HEIGHT == 0 else min(4320, max(240, _X_MAX_HEIGHT))
 
 # ─── USAGE LIMITS ───────────────────────────────────────────────────────────────
 FREEMIUM_LIMIT = int(os.getenv("FREEMIUM_LIMIT", "0"))

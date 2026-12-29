@@ -40,10 +40,18 @@ async def debug_tasks_handler(_request: web.Request) -> web.Response:
     return web.Response(text=buf.getvalue() or "no tasks", content_type="text/plain")
 
 
-def build_app() -> web.Application:
+def build_app(check_ready=None) -> web.Application:
+    async def ready(_request):
+        try:
+            ok = bool(check_ready and await asyncio.wait_for(check_ready(), 2))
+        except Exception:
+            ok = False
+        return web.json_response({"ready": ok}, status=200 if ok else 503)
+
     http_app = web.Application()
     http_app.router.add_get("/", welcome_handler)
     http_app.router.add_get("/healthz", healthz_handler)
+    http_app.router.add_get("/readyz", ready)
     http_app.router.add_get("/debug/tasks", debug_tasks_handler)
     return http_app
 
@@ -51,7 +59,8 @@ def build_app() -> web.Application:
 class HealthServer:
     """ aiohttp site bound to the bot process; start/stop from main.py lifecycle. """
 
-    def __init__(self, host: str = "127.0.0.1", port: int | None = None):
+    def __init__(self, host: str = "127.0.0.1", port: int | None = None, check_ready=None):
+        self._check_ready = check_ready
         self._host = host
         self._port = port if port is not None else int(os.environ.get("PORT", "5000"))
         self._runner: web.AppRunner | None = None
@@ -59,7 +68,7 @@ class HealthServer:
         self.bound_port: int | None = None
 
     async def start(self) -> "HealthServer":
-        self._runner = web.AppRunner(build_app(), access_log=None)
+        self._runner = web.AppRunner(build_app(self._check_ready), access_log=None)
         await self._runner.setup()
         site = web.TCPSite(self._runner, self._host, self._port)
         await site.start()

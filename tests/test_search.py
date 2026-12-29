@@ -30,6 +30,9 @@ def _mute_other_sources(ytdl, monkeypatch):
     reals = {"getav": ytdl._getav_search, "avsea": ytdl._avsea_search}
     monkeypatch.setattr(ytdl, "_getav_search", lambda code, hosts=(): ([], None))
     monkeypatch.setattr(ytdl, "_avsea_search", lambda code: ([], None))
+    async def no_track(url):
+        return False
+    monkeypatch.setattr(ytdl, "probe_missav_subtitle", no_track)
     yield reals
 
 
@@ -626,6 +629,9 @@ def test_search_subtitle_toggle_flips_state(ytdl, monkeypatch):
 
 
 def test_search_dl_carries_subtitle_flag_to_enqueue(ytdl, monkeypatch):
+    async def single(url, hosts):
+        return [("raw", url, "原版")]
+    monkeypatch.setattr(ytdl, "discover_missav_variants", single)
     _queue_state(monkeypatch)
     monkeypatch.setattr(ytdl, "_missav_search",
                         lambda code, hosts: (_search_results(ytdl, n=1), None))

@@ -412,7 +412,7 @@ def enhance(details: dict, source: str = "") -> dict:
 # ---------------------------------------------------------------------------
 
 _SNAPSHOT_KEYS = {
-    "title", "studio", "release_date",
+    "title", "studio", "release_date", "synopsis",
     "actresses", "actresses_cn", "genres", "categories", "badges",
 }
 _CODE_KEY_RE = re.compile(r"^[A-Z0-9]+(?:-[A-Z0-9]+)*$")

@@ -577,7 +577,7 @@ def test_burn_subtitles_args(monkeypatch, tmp_path):
     asyncio.run(missav.burn_subtitles_to_mp4("a.ts", "a.mp4", sub))
     args = calls[0]
     vf = args[args.index("-vf") + 1]
-    assert vf.startswith(f"subtitles={sub}:force_style=")
+    assert vf.startswith(f"subtitles={missav._escape_filter_path(str(sub))}:force_style=")
     assert "mov_text" not in " ".join(args)          # burn, not a text track
     assert "libx264" in args and "superfast" in args  # full re-encode, config 默认档（issue #19）
     assert "-c:a" in args and args[args.index("-c:a") + 1] == "copy"
@@ -622,6 +622,25 @@ def test_burn_subtitles_real_smoke(tmp_path):
     dst = tmp_path / "out.mp4"
     asyncio.run(missav.burn_subtitles_to_mp4(str(src), str(dst), str(sub)))
     assert dst.exists() and dst.stat().st_size > 0
+
+
+@pytest.mark.skipif(not shutil.which("ffmpeg") or not shutil.which("ffprobe"), reason="ffmpeg tools needed")
+def test_soft_subtitle_streams(tmp_path):
+    import subprocess
+    src = tmp_path / "in.mp4"
+    sub = tmp_path / "zh.vtt"
+    dst = tmp_path / "out.mp4"
+    subprocess.run(["ffmpeg", "-loglevel", "error", "-f", "lavfi", "-i",
+                    "color=duration=1:size=320x240", "-c:v", "libx264", str(src)], check=True)
+    sub.write_text("WEBVTT\n\n00:00:00.000 --> 00:00:00.900\n旅行\n", encoding="utf8")
+    asyncio.run(missav.mux_subtitles_to_mp4(str(src), str(dst), str(sub)))
+    streams = subprocess.check_output(["ffprobe", "-v", "error", "-show_entries",
+                                       "stream=codec_name", str(dst)])
+    assert b"mov_text" in streams and b"h264" in streams
+    def video(path):
+        return subprocess.check_output(["ffmpeg", "-loglevel", "error", "-i", str(path),
+                                        "-map", "0:v", "-c", "copy", "-f", "h264", "-"])
+    assert video(src) == video(dst)
 
 
 @pytest.mark.skipif(shutil.which("ffmpeg") is None, reason="ffmpeg not installed")

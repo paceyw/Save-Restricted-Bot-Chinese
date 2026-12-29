@@ -13,7 +13,7 @@ except ImportError:
     # progress-throttle setting.
     PROGRESS_MIN_INTERVAL = 3.0
 from shared_client import app as main_bot, _WORKDIR
-from utils.caption import restructure_caption
+from utils.catalog import forward_caption
 from utils.func import (
     apply_text_rules, screenshot, thumbnail, get_video_metadata,
     ensure_audio_track, touch_file, task_downloads_dir,
@@ -379,7 +379,7 @@ async def process_album(c, u, msgs, d, lt, uid, i, oc=None, *, settings, task_id
         orig_caption = next((one.caption.markdown for one in msgs if one.caption), '')
         # auto five-block format when the source text carries catalog-ish
         # elements (番号/labelled lines/hashtag runs); plain texts pass through
-        orig_caption = restructure_caption(orig_caption) or orig_caption
+        orig_caption = await forward_caption(orig_caption, msgs, settings)
         proc_text = apply_text_rules(
             orig_caption,
             settings.get('replacement_words', {}),
@@ -543,7 +543,7 @@ async def process_merged(c, u, msgs, d, uid, oc=None, *, settings, task_id=None)
         proc_text = oc
     else:
         combined = '\n\n'.join(tp for tp in text_pieces if tp)
-        combined = restructure_caption(combined) or combined
+        combined = await forward_caption(combined, media_msgs, settings)
         proc_text = apply_text_rules(
             combined,
             settings.get('replacement_words', {}),
@@ -873,7 +873,7 @@ async def prepare_msg(c, u, m, d, lt, uid, i, oc=None, *, settings, task_id=None
                 proc_text = oc
             else:
                 orig_text = m.caption.markdown if m.caption else ''
-                orig_text = restructure_caption(orig_text) or orig_text
+                orig_text = await forward_caption(orig_text, [m], settings)
                 proc_text = apply_text_rules(
                     orig_text,
                     settings.get('replacement_words', {}),
@@ -937,7 +937,7 @@ async def prepare_msg(c, u, m, d, lt, uid, i, oc=None, *, settings, task_id=None
                 did=did,
                 ft=None,
                 sender=sender,
-                text=oc if oc is not None else (restructure_caption(m.text.markdown) or m.text.markdown),
+                text=oc if oc is not None else (await forward_caption(m.text.markdown, [], settings)),
                 f=None,
                 p=None,
                 th=None,
@@ -1007,7 +1007,7 @@ async def _finish_downloaded_msg(prep):
                         width=w if mtype == 'video' else None,
                         caption=(
                             prep.ft
-                            if prep.m.caption and mtype not in ['video_note', 'voice']
+                            if prep.ft and mtype not in ['video_note', 'voice']
                             else None
                         ),
                         reply_to_message_id=prep.rtmid,
@@ -1020,7 +1020,7 @@ async def _finish_downloaded_msg(prep):
                     LOG_GROUP,
                     f,
                     thumb=th,
-                    caption=prep.ft if prep.m.caption else None,
+                    caption=prep.ft or None,
                     reply_to_message_id=prep.rtmid,
                     progress=prog,
                     progress_args=(main_bot, prep.did, prep.p.id, st, f),
@@ -1044,7 +1044,7 @@ async def _finish_downloaded_msg(prep):
                 await prep.sender.send_video(
                     prep.tcid,
                     video=f,
-                    caption=prep.ft if prep.m.caption else None,
+                    caption=prep.ft or None,
                     thumb=th,
                     width=w,
                     height=h,
@@ -1077,7 +1077,7 @@ async def _finish_downloaded_msg(prep):
                 await prep.sender.send_audio(
                     prep.tcid,
                     audio=f,
-                    caption=prep.ft if prep.m.caption else None,
+                    caption=prep.ft or None,
                     thumb=th,
                     progress=prog,
                     progress_args=(main_bot, prep.did, prep.p.id, st, f),
@@ -1087,7 +1087,7 @@ async def _finish_downloaded_msg(prep):
                 await prep.sender.send_photo(
                     prep.tcid,
                     photo=f,
-                    caption=prep.ft if prep.m.caption else None,
+                    caption=prep.ft or None,
                     progress=prog,
                     progress_args=(main_bot, prep.did, prep.p.id, st, f),
                     reply_to_message_id=prep.rtmid,
@@ -1096,7 +1096,7 @@ async def _finish_downloaded_msg(prep):
                 await prep.sender.send_document(
                     prep.tcid,
                     document=f,
-                    caption=prep.ft if prep.m.caption else None,
+                    caption=prep.ft or None,
                     progress=prog,
                     progress_args=(main_bot, prep.did, prep.p.id, st, f),
                     reply_to_message_id=prep.rtmid,
@@ -1105,7 +1105,7 @@ async def _finish_downloaded_msg(prep):
                 await prep.sender.send_document(
                     prep.tcid,
                     document=f,
-                    caption=prep.ft if prep.m.caption else None,
+                    caption=prep.ft or None,
                     progress=prog,
                     progress_args=(main_bot, prep.did, prep.p.id, st, f),
                     reply_to_message_id=prep.rtmid,

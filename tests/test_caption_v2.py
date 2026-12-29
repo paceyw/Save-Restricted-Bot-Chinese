@@ -186,7 +186,7 @@ def test_parse_details_accepts_plain_label_values():
     # 非 hashtag 的裸值 + 分隔符劈分同样按字段归位
     det = caption.parse_details("GVH-690\n\n演员： 小美、小林\n类别： #高潮")
     assert det["actresses_cn"] == ["小美", "小林"]
-    assert det["badges"] == ["高潮"]
+    assert det["genres"] == ["高潮"] and not det["badges"]
     # 中隔点 · 是译名一部分，不再劈分
     det = caption.parse_details("GVH-690\n\n演员：玛丽亚·小林")
     assert det["actresses_cn"] == ["玛丽亚·小林"]

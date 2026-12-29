@@ -75,3 +75,21 @@ def test_unknown_path_is_404_not_welcome():
             await server.stop()
 
     asyncio.run(scenario())
+
+
+def test_readyz():
+    async def scenario():
+        state = False
+
+        async def check():
+            return state
+
+        server = await HealthServer(port=0, check_ready=check).start()
+        try:
+            for state, expected in [(False, 503), (True, 200)]:
+                status, _, body = await _probe(server.bound_port, "/readyz")
+                assert status == expected and json.loads(body)["ready"] is state
+        finally:
+            await server.stop()
+
+    asyncio.run(scenario())
