@@ -167,10 +167,10 @@ def test_add_premium_renders_expiry_date(premium_stats_modules):
     asyncio.run(premium.add_premium_handler(None, message))
 
     assert len(replies) == 1
-    assert f'{state['expected']} (IST)' in replies[0]
+    assert f'{state["expected"]} (IST)' in replies[0]
     # The owner notification to the target renders the same timestamp.
     assert app.sent == [(123456, app.sent[0][1])]
-    assert f'{state['expected']} (IST)' in app.sent[0][1]
+    assert f'{state["expected"]} (IST)' in app.sent[0][1]
 
 
 def test_status_renders_expiry_date(premium_stats_modules):
@@ -180,7 +180,7 @@ def test_status_renders_expiry_date(premium_stats_modules):
     asyncio.run(stats.status_handler(None, message))
 
     assert len(replies) == 1
-    assert f'高级会员有效期至 {state['expected']} (IST)' in replies[0]
+    assert f'高级会员有效期至 {state["expected"]} (IST)' in replies[0]
 
 
 def test_myplan_renders_expiry_date(premium_stats_modules):
@@ -190,7 +190,7 @@ def test_myplan_renders_expiry_date(premium_stats_modules):
     asyncio.run(stats.myplan_handler(None, message))
 
     assert len(replies) == 1
-    assert f'有效期至：{state['expected']} (IST)' in replies[0]
+    assert f'有效期至：{state["expected"]} (IST)' in replies[0]
 
 
 def test_myplan_without_plan_shows_pay_notice(premium_stats_modules):
@@ -216,6 +216,6 @@ def test_transfer_gift_message_renders_expiry_date(premium_stats_modules):
     # audit message (same timestamp, no suffix) — both strftime sites pinned.
     assert len(app.sent) == 2
     assert app.sent[0][0] == 123456
-    assert f'{state['expected']} (IST)' in app.sent[0][1]
+    assert f'{state["expected"]} (IST)' in app.sent[0][1]
     assert app.sent[1][0] == 7
-    assert f'到期时间：{state['expected']}' in app.sent[1][1]
+    assert f'到期时间：{state["expected"]}' in app.sent[1][1]
