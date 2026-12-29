@@ -456,3 +456,35 @@ def test_drain_interrupts_without_replay(queue_env, monkeypatch):
         assert not await tasks.enqueue_task(42, tasks.create_task(42, "dl", 1, url="u"))
 
     asyncio.run(scenario())
+
+
+def test_single_overlap_and_failure_status(queue_env, monkeypatch):
+    _, tasks, _ = queue_env
+
+    async def scenario():
+        release = asyncio.Event()
+        started = asyncio.Event()
+        jobs = [tasks.create_task(42, "single", 1) for _ in range(3)]
+
+        async def dispatch(uid, item):
+            if item is jobs[0]:
+                await release.wait()
+                item["result"] = "Done."
+            elif item is jobs[1]:
+                item["result"] = "上传失败：timeout"
+            else:
+                item["result"] = "⚠️ partial"
+                started.set()
+
+        monkeypatch.setattr(tasks, "_dispatch_task", dispatch)
+        monkeypatch.setattr(tasks, "memory_ratio", lambda: 0.2)
+        for item in jobs:
+            await tasks.enqueue_task(42, item)
+        await asyncio.wait_for(started.wait(), 2)
+        assert jobs[0]["status"] == "running"
+        release.set()
+        await asyncio.wait_for(tasks.USER_QUEUES[42].join(), 2)
+        assert [t["status"] for t in jobs] == ["done", "failed", "partial"]
+        assert all(t["started_at"] >= t["created_at"] for t in jobs)
+
+    asyncio.run(scenario())

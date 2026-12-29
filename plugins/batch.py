@@ -119,7 +119,7 @@ async def history_cmd(c, m):
     if rows is None:
         await m.reply_text("历史记录暂不可用，请使用 /tasks 查看当前任务。")
         return
-    states = {"failed": "失败", "interrupted": "中断", "done": "完成",
+    states = {"partial": "部分完成", "failed": "失败", "interrupted": "中断", "done": "完成",
               "cancelled": "已取消", "queued": "排队中", "running": "执行中"}
     lines = ["最近 24 小时任务（最多 10 条，时间为 UTC）"]
     for row in rows:
@@ -195,7 +195,7 @@ def _render_tasks_view(uid):
     lines = ['📋 **任务列表**（最近 5 个，每 5 秒自动刷新）\n']
     status_icons = {
         'queued': '⏳', 'running': '🔄', 'done': '✅',
-        'failed': '❌', 'cancelled': '🚫',
+        'failed': '❌', 'cancelled': '🚫', 'partial': '⚠️', 'interrupted': '⏸',
     }
     for t in user_tasks[:5]:
         icon = status_icons.get(t['status'], '❓')

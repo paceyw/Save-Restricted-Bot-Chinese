@@ -12,6 +12,18 @@ _collection = None
 
 def snapshot(task):
     doc = {k: task[k] for k in ("uid", "type", "status", "created_at")}
+    for key in (
+        "started_at",
+        "finished_at",
+        "upload_waits",
+        "receipts",
+        "download_bytes",
+        "upload_bytes",
+        "download_seconds",
+        "upload_seconds",
+    ):
+        if task.get(key) is not None:
+            doc[key] = task[key]
     doc["expires"] = datetime.now(timezone.utc) + timedelta(days=1)
     if task["type"] == "dl":
         try:

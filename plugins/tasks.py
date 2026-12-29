@@ -20,6 +20,7 @@ from utils.func import (
 )
 from utils.ratelimit import RateLimiter
 from utils.task_history import record
+from utils.transfer_control import current_job, memory_ratio
 from plugins import fetch as fetch_module
 from plugins.fetch import (
     get_ubot, get_uclient, get_msg, resolve_linked_chat, _client_lock,
@@ -123,7 +124,7 @@ def _prune_task_history(uid):
     completed = sorted(
         (
             (task_id, candidate) for task_id, candidate in user_tasks
-            if candidate.get('status') in ('done', 'failed', 'cancelled')
+            if candidate.get('status') in ('done', 'failed', 'cancelled', 'partial', 'interrupted')
         ),
         key=lambda item: item[1].get('created_at', 0),
     )
@@ -192,77 +193,123 @@ async def enqueue_task(uid, task):
 
 
 async def _task_worker(uid):
-    """Per-user persistent worker: processes tasks serially."""
+    """At most two independent singles. Batch, merge and download jobs are barriers."""
     queue = USER_QUEUES[uid]
-    while True:
-        task = await queue.get()
-        # 非-sub 优先（issue #20，规格 §7.2）：拿到 -sub 任务时先扫一眼
-        # 队列，把排在后面的非-sub 任务提到队头执行；换入的任务同普通
-        # 队头一样过下面的取消/磁盘检查。
-        task = _promote_non_subtitle_task(queue, task)
-        # A cancellation requested while queued wins over every other
-        # terminal state — including the disk refusal below (review round 1:
-        # /stop on a queued task must report cancelled, not failed/disk-full).
-        if task.get('cancel_requested'):
-            task['status'] = 'cancelled'
-            task['result'] = '已取消。'
-            task['finished_at'] = time.time()
-            await record(task)
-            _prune_task_history(uid)
-            queue.task_done()
-            continue
-        # Disk watermark (plan §5.2): refuse NEW tasks while free space is
-        # under the floor; already-running tasks keep their bytes.
-        ok, free_gb = disk_free_ok()
-        if not ok:
-            task['status'] = 'failed'
-            # exact free-space figures stay in server logs, not user results
-            print(f'Task {task["id"]} refused: disk watermark reached ({free_gb:.1f}GB free)')
-            task['result'] = (
-                '❌ 服务器磁盘空间不足，已拒绝新任务，'
-                '请稍后重试或联系管理员清理'
-            )
-            task['finished_at'] = time.time()
-            await record(task)
-            _prune_task_history(uid)
-            queue.task_done()
-            continue
+    active = set()
+
+    async def run(item):
+        token = current_job.set(item)
         try:
-            if task["type"] in ("dl", "adl"):
-                async with _download_slots:
-                    if task.get("cancel_requested"):
-                        task["status"] = "cancelled"
-                        task["result"] = "已取消。"
-                        continue
-                    if not disk_free_ok()[0]:
-                        task["status"] = "failed"
-                        task["result"] = "❌ 服务器磁盘空间不足。"
-                        continue
-                    await _start_task(uid, task)
-            else:
-                await _start_task(uid, task)
-            if task['status'] == 'running':
-                task['status'] = 'failed' if task.get('result', '').startswith('❌') else 'done'
-        except asyncio.CancelledError:
-            task['status'] = 'interrupted' if _stopping else 'cancelled'
-            raise
-        except Exception as e:
-            task['status'] = 'failed'
-            task['result'] = f'❌ 任务失败：{str(e)[:100]}'
-            print(f'Task {task["id"]} failed: {e}')
+            await _execute(uid, item)
         finally:
-            task['finished_at'] = time.time()
-            _prune_task_history(uid)
-            # Last-resort net (plan §5.2): whatever per-file cleanup missed,
-            # the task-scoped scratch dir goes away with the task — success,
-            # failure, cancellation and crash paths alike.
-            cleanup_task_downloads(task['id'])
-            try:
-                await record(task)
-            finally:
-                queue.task_done()
+            current_job.reset(token)
+            queue.task_done()
+
+    try:
+        while True:
+            if len(active) == 2:
+                await asyncio.wait(active, return_when=asyncio.FIRST_COMPLETED)
+            task = _promote_non_subtitle_task(queue, await queue.get())
+            active = {job for job in active if not job.done()}
+            if task["type"] == "single" and (not active or memory_ratio() < 0.75):
+                active.add(asyncio.create_task(run(task)))
+            else:
+                try:
+                    await asyncio.gather(*active)
+                except BaseException:
+                    queue.task_done()
+                    raise
+                active.clear()
+                await run(task)
+    finally:
+        for job in active:
+            job.cancel()
+        await asyncio.gather(*active, return_exceptions=True)
+
+
+async def _execute(uid, task):
+    # A cancellation requested while queued wins over every other
+    # terminal state — including the disk refusal below (review round 1:
+    # /stop on a queued task must report cancelled, not failed/disk-full).
+    if task.get('cancel_requested'):
+        task['status'] = 'cancelled'
+        task['result'] = '已取消。'
+        task['finished_at'] = time.time()
+        await record(task)
+        _prune_task_history(uid)
+        return
+    # Disk watermark (plan §5.2): refuse NEW tasks while free space is
+    # under the floor; already-running tasks keep their bytes.
+    ok, free_gb = disk_free_ok()
+    if not ok:
+        task['status'] = 'failed'
+        # exact free-space figures stay in server logs, not user results
+        print(f'Task {task["id"]} refused: disk watermark reached ({free_gb:.1f}GB free)')
+        task['result'] = (
+            '❌ 服务器磁盘空间不足，已拒绝新任务，'
+            '请稍后重试或联系管理员清理'
+        )
+        task['finished_at'] = time.time()
+        await record(task)
+        _prune_task_history(uid)
+        return
+    try:
+        if task["type"] in ("dl", "adl"):
+            async with _download_slots:
+                if task.get("cancel_requested"):
+                    task["status"] = "cancelled"
+                    task["result"] = "已取消。"
+                    return
+                if not disk_free_ok()[0]:
+                    task["status"] = "failed"
+                    task["result"] = "❌ 服务器磁盘空间不足。"
+                    return
+                await _start_task(uid, task)
+        else:
+            await _start_task(uid, task)
+        if task['status'] == 'running':
+            result = task.get("result") or ""
+            if task["type"] == "single":
+                task["status"] = ("partial" if result.startswith("⚠") else
+                                  "done" if result.startswith(("✅", "Sent", "Done", "Copied")) else "failed")
+            else:
+                task["status"] = "failed" if result.startswith("❌") else "done"
+    except asyncio.CancelledError:
+        task['status'] = 'interrupted' if _stopping else 'cancelled'
+        raise
+    except Exception as e:
+        task['status'] = 'failed'
+        task['result'] = f'❌ 任务失败：{str(e)[:100]}'
+        print(f'Task {task["id"]} failed: {e}')
+    finally:
+        task['finished_at'] = time.time()
+        start = task.get("started_at", task["finished_at"])
+        logger.info("job=%s type=%s status=%s queue_s=%.2f run_s=%.2f upload_waits=%d",
+                    task.get("sequence"), task["type"], task["status"],
+                    start - task["created_at"], task["finished_at"] - start,
+                    task.get("upload_waits", 0))
+        _prune_task_history(uid)
+        # Last-resort net (plan §5.2): whatever per-file cleanup missed,
+        # the task-scoped scratch dir goes away with the task — success,
+        # failure, cancellation and crash paths alike.
+        cleanup_task_downloads(task['id'])
+        await record(task)
 
 async def _start_task(uid, task):
+    if memory_ratio() >= 0.85:
+        task["progress_msg"] = "等待内存释放"
+        for _ in range(30):
+            if task.get("cancel_requested"):
+                task["status"] = "cancelled"
+                return
+            if memory_ratio() < 0.75:
+                break
+            await asyncio.sleep(1)
+        else:
+            task["status"] = "failed"
+            task["result"] = "❌ 可用内存不足，请稍后重试"
+            return
+    task["started_at"] = time.time()
     task["status"] = "running"
     await record(task)
     await _dispatch_task(uid, task)

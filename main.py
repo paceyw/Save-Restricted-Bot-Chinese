@@ -66,6 +66,8 @@ async def main():
     clients before the process exits.
     """
     logger.info("bot main starting")
+    from utils.transfer_control import install
+    install()
     await init_db_indexes()
     from utils.func import db
     from utils.task_history import initialize

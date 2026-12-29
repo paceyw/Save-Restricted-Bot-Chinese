@@ -29,6 +29,13 @@ progress_state = {}
 _PROGRESS_TTL = 3600
 async def prog(c, t, C, h, m, st, fp=None):
     global progress_state
+    if c == t and t > 0:
+        from utils.transfer_control import current_job
+        job = current_job.get()
+        if job is not None:
+            phase = "upload" if fp else "download"
+            job[phase + "_bytes"] = job.get(phase + "_bytes", 0) + t
+            job[phase + "_seconds"] = round(time.time() - st, 2)
     if fp:
         # Upload-only heartbeat: keep the source file's mtime fresh so the
         # hourly stale-downloads sweep never deletes it mid-upload.
@@ -55,10 +62,18 @@ async def prog(c, t, C, h, m, st, fp=None):
         if p >= 100: progress_state.pop(m, None)
 
 
+def _receipt(sent):
+    from utils.transfer_control import current_job
+    job = current_job.get()
+    if job is not None and job.get("type") == "single":
+        messages = sent if isinstance(sent, (list, tuple)) else [sent]
+        job["receipts"] = [m.id for m in messages if isinstance(getattr(m, "id", None), int)]
+
+
 async def send_direct(c, m, tcid, ft=None, rtmid=None):
     try:
         if m.video:
-            await c.send_video(
+            sent = await c.send_video(
                 tcid,
                 m.video.file_id,
                 caption=ft,
@@ -68,25 +83,25 @@ async def send_direct(c, m, tcid, ft=None, rtmid=None):
                 reply_to_message_id=rtmid,
             )
         elif m.video_note:
-            await c.send_video_note(
+            sent = await c.send_video_note(
                 tcid,
                 m.video_note.file_id,
                 reply_to_message_id=rtmid,
             )
         elif m.voice:
-            await c.send_voice(
+            sent = await c.send_voice(
                 tcid,
                 m.voice.file_id,
                 reply_to_message_id=rtmid,
             )
         elif m.sticker:
-            await c.send_sticker(
+            sent = await c.send_sticker(
                 tcid,
                 m.sticker.file_id,
                 reply_to_message_id=rtmid,
             )
         elif m.audio:
-            await c.send_audio(
+            sent = await c.send_audio(
                 tcid,
                 m.audio.file_id,
                 caption=ft,
@@ -101,14 +116,14 @@ async def send_direct(c, m, tcid, ft=None, rtmid=None):
                 if hasattr(m.photo, 'file_id')
                 else m.photo[-1].file_id
             )
-            await c.send_photo(
+            sent = await c.send_photo(
                 tcid,
                 photo_id,
                 caption=ft,
                 reply_to_message_id=rtmid,
             )
         elif m.document:
-            await c.send_document(
+            sent = await c.send_document(
                 tcid,
                 m.document.file_id,
                 caption=ft,
@@ -117,6 +132,7 @@ async def send_direct(c, m, tcid, ft=None, rtmid=None):
             )
         else:
             return False, '消息没有可直接发送的媒体'
+        _receipt(sent)
         return True, None
     except Exception as e:
         error = str(e)
@@ -400,13 +416,14 @@ async def process_album(c, u, msgs, d, lt, uid, i, oc=None, *, settings, task_id
             copy_clients.append(u)
         for copy_client in copy_clients:
             try:
-                await copy_client.copy_media_group(
+                copied = await copy_client.copy_media_group(
                     tcid,
                     msgs[0].chat.id,
                     msgs[0].id,
                     captions=ft,
                     reply_to_message_id=rtmid,
                 )
+                _receipt(copied)
                 await _safe_cleanup(main_bot.delete_messages(did, p.id))
                 return f'✅ 相册已一比一转发（{len(msgs)} 项）'
             except TypeError as e:
@@ -458,7 +475,8 @@ async def process_album(c, u, msgs, d, lt, uid, i, oc=None, *, settings, task_id
     try:
         upload_error = None
         try:
-            await sender.send_media_group(tcid, media, reply_to_message_id=rtmid)
+            sent_group = await sender.send_media_group(tcid, media, reply_to_message_id=rtmid)
+            _receipt(sent_group)
         except TypeError as e:
             if 'keyword-only argument' in str(e):
                 # pyrofork 2.3.69 breaks parsing the SendMultiMedia response AFTER
@@ -869,6 +887,7 @@ async def prepare_msg(c, u, m, d, lt, uid, i, oc=None, *, settings, task_id=None
         did = int(d)
 
         if m.media:
+            direct = lt == 'public' and not fetch_origin.get((uid, i), False)
             if oc is not None:
                 proc_text = oc
             else:
@@ -882,7 +901,6 @@ async def prepare_msg(c, u, m, d, lt, uid, i, oc=None, *, settings, task_id=None
             user_cap = settings.get('caption', '')
             ft = f'{proc_text}\n\n{user_cap}' if proc_text and user_cap else user_cap if user_cap else proc_text
             sender = c if deliver_via_bot else (u or c)
-            direct = lt == 'public' and not fetch_origin.get((uid, i), False)
             prep = _PreparedMsg(
                 'direct' if direct else 'downloaded',
                 c=c,
@@ -1026,7 +1044,7 @@ async def _finish_downloaded_msg(prep):
                     progress_args=(main_bot, prep.did, prep.p.id, st, f),
                 )
 
-            await prep.sender.copy_message(prep.tcid, LOG_GROUP, sent.id)
+            _receipt(await prep.sender.copy_message(prep.tcid, LOG_GROUP, sent.id))
             os.remove(f)
             await _safe_cleanup(main_bot.delete_messages(prep.did, prep.p.id))
             return 'Done (Large file).'
@@ -1041,7 +1059,7 @@ async def _finish_downloaded_msg(prep):
                 dur, w, h = mtd['duration'], mtd['width'], mtd['height']
                 th = await screenshot(f, dur, prep.d)
                 prep.th = th
-                await prep.sender.send_video(
+                sent = await prep.sender.send_video(
                     prep.tcid,
                     video=f,
                     caption=prep.ft or None,
@@ -1054,7 +1072,7 @@ async def _finish_downloaded_msg(prep):
                     reply_to_message_id=prep.rtmid,
                 )
             elif prep.m.video_note:
-                await prep.sender.send_video_note(
+                sent = await prep.sender.send_video_note(
                     prep.tcid,
                     video_note=f,
                     progress=prog,
@@ -1062,7 +1080,7 @@ async def _finish_downloaded_msg(prep):
                     reply_to_message_id=prep.rtmid,
                 )
             elif prep.m.voice:
-                await prep.sender.send_voice(
+                sent = await prep.sender.send_voice(
                     prep.tcid,
                     f,
                     progress=prog,
@@ -1070,11 +1088,11 @@ async def _finish_downloaded_msg(prep):
                     reply_to_message_id=prep.rtmid,
                 )
             elif prep.m.sticker:
-                await prep.sender.send_sticker(
+                sent = await prep.sender.send_sticker(
                     prep.tcid, f, reply_to_message_id=prep.rtmid
                 )
             elif prep.m.audio or (prep.m.document and file_ext in AUDIO_EXTENSIONS):
-                await prep.sender.send_audio(
+                sent = await prep.sender.send_audio(
                     prep.tcid,
                     audio=f,
                     caption=prep.ft or None,
@@ -1084,7 +1102,7 @@ async def _finish_downloaded_msg(prep):
                     reply_to_message_id=prep.rtmid,
                 )
             elif prep.m.photo:
-                await prep.sender.send_photo(
+                sent = await prep.sender.send_photo(
                     prep.tcid,
                     photo=f,
                     caption=prep.ft or None,
@@ -1093,7 +1111,7 @@ async def _finish_downloaded_msg(prep):
                     reply_to_message_id=prep.rtmid,
                 )
             elif prep.m.document:
-                await prep.sender.send_document(
+                sent = await prep.sender.send_document(
                     prep.tcid,
                     document=f,
                     caption=prep.ft or None,
@@ -1102,7 +1120,7 @@ async def _finish_downloaded_msg(prep):
                     reply_to_message_id=prep.rtmid,
                 )
             else:
-                await prep.sender.send_document(
+                sent = await prep.sender.send_document(
                     prep.tcid,
                     document=f,
                     caption=prep.ft or None,
@@ -1110,6 +1128,7 @@ async def _finish_downloaded_msg(prep):
                     progress_args=(main_bot, prep.did, prep.p.id, st, f),
                     reply_to_message_id=prep.rtmid,
                 )
+            _receipt(sent)
         except Exception as e:
             err = str(e)
             if 'PEER_ID_INVALID' in err or 'CHAT_WRITE_FORBIDDEN' in err or 'ADMIN' in err.upper():
@@ -1141,11 +1160,12 @@ async def finish_prepared_msg(prep):
     """Send the content represented by a :class:`_PreparedMsg`."""
     if prep.kind == 'text':
         try:
-            await prep.sender.send_message(
+            sent = await prep.sender.send_message(
                 prep.tcid,
                 text=prep.text,
                 reply_to_message_id=prep.rtmid,
             )
+            _receipt(sent)
             return 'Sent.'
         except Exception as e:
             return f'Error: {str(e)[:50]}'

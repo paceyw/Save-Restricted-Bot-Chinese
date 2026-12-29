@@ -189,10 +189,14 @@ async def _lookup(code):
     old = await run(_pool, avdict.code_meta_load, code) or {}
     if all(old.get(k) for k in _FIELDS) and _zh(old["synopsis"]):
         return await run(_pool, _merge, [old])
-    jobs = [run(_pool, _fetch, src, code) for src in _sources(code)]
+    sources = list(_sources(code))
+    jobs = [run(_pool, _fetch, src, code) for src in sources]
     done, pending = await asyncio.wait(jobs, timeout=3)
     for job in pending:
         job.cancel()
+    for src, job in zip(sources, jobs):
+        log.info("catalog provider=%s status=%s", getattr(src, "__name__", "provider"),
+                 "timeout" if job in pending else "hit" if job.result() else "miss")
     rows = [job.result() for job in jobs if job in done and job.result()]
     result = await run(_pool, _merge, [old, *rows])
     if rows and any(result.values()):
