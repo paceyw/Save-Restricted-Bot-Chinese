@@ -627,6 +627,7 @@ def test_build_album_group_caption_and_dims(ytdl, monkeypatch):
 
     g = ytdl._build_album_group("cover.jpg", [("v1.mp4", 100)], "CAP", 640, 360)
     assert [(x.kind, x.caption) for x in g] == [("photo", "CAP"), ("video", None)]
+    assert g[1].kw["thumb"] == "cover.jpg.thumb.jpg"
     assert g[1].kw["supports_streaming"] is True
     assert g[1].kw["width"] == 640 and g[1].kw["duration"] == 100
 

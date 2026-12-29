@@ -109,6 +109,7 @@ def _fanza(code):
         return {}
     item = matches[0]
     return {
+        "cover": (item.get("imageURL") or {}).get("large"),
         "genres": [g["name"] for g in item.get("iteminfo", {}).get("genre", [])],
         "synopsis": item.get("description") or item.get("comment"),
         "ja": True,

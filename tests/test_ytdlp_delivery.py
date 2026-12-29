@@ -300,14 +300,21 @@ def test_finalize_without_channel_target_behaves_as_before(ytdl_env, tmp_path):
     assert main_bot.videos and main_bot.videos[0][0] == 42
 
 
-def test_hls_album_preserves_topic_target(ytdl_env, tmp_path):
+@pytest.mark.parametrize("cover", [None, "poster.jpg"])
+def test_hls_album_preserves_topic_target(ytdl_env, tmp_path, cover):
     ytdl = ytdl_env.ytdl
     video = tmp_path / "hls.mp4"
     video.write_bytes(b"v")
     captured = {}
 
     class Sender:
+        async def send_video(self, chat, path, **kwargs):
+            assert not cover and path == str(video) and kwargs["caption"] == "CAP"
+            captured["chat"] = chat
+            captured["kwargs"] = kwargs
+
         async def send_media_group(self, chat, group, **kwargs):
+            assert cover
             captured["chat"] = chat
             captured["kwargs"] = kwargs
 
@@ -327,7 +334,7 @@ def test_hls_album_preserves_topic_target(ytdl_env, tmp_path):
     ytdl._build_album_group = lambda *args: ["album"]
 
     asyncio.run(ytdl._upload_missav_album(
-        Sender(), -100999, 42, str(video), None, "CAP", 9, 16, 9,
+        Sender(), -100999, 42, str(video), cover, "CAP", 9, 16, 9,
         reply_to_message_id=77,
     ))
 

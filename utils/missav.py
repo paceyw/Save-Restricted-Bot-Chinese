@@ -407,9 +407,20 @@ def _meta_content(html, key):
     return None
 
 
+def page_poster(html):
+    tags = re.findall(r"<meta\b[^>]*>", html or "", re.I)
+    for key in ("og:image:secure_url", "og:image", "twitter:image"):
+        for tag in tags:
+            if re.search(r"""\s(?:name|property)\s*=\s*["']""" + key + r"""["']""", tag, re.I):
+                m = re.search(r"""\scontent\s*=\s*(["'])(.*?)\1""", tag, re.I)
+                if m and m[2].strip():
+                    return html_unescape(m[2].strip())
+    return ""
+
+
 def extract_page_info(html):
     title = _meta_content(html, r'property=["\']og:title')
-    thumbnail = _meta_content(html, r'property=["\']og:image')
+    thumbnail = page_poster(html)
     return {"title": title or "", "thumbnail": thumbnail}
 
 
@@ -943,7 +954,7 @@ def _response_host_allowed(resp, requested_url, pinned_domain):
 
 # Page-provided cover URLs (og:image / movie-JSON covers) may live on the
 # mirror itself or the known video-CDN families; anything else drops the
-# cover and the delivery falls back to a screenshot. Same discipline the
+# cover candidate. Same discipline the
 # HLS pipeline applies to playlists/segments (review: unpinned cover GET).
 _COVER_EXTRA_DOMAINS = (
     "surrit.com", "nineyu.com", "fourhoi.com", "worldstatic.com", "getav.net",
@@ -1343,7 +1354,7 @@ def getav_cover_url(data):
 
     ``localImg`` is site-relative (served from static.worldstatic.com;
     the page's own og:image is a generic site banner, useless as a
-    cover). Best-effort: the album builder falls back to a screenshot.
+    cover). Best-effort: the album builder can omit the photo.
     """
     img = data.get("localImg")
     if not isinstance(img, str) or not img.strip():

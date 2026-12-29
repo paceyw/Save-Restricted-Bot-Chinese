@@ -67,6 +67,7 @@ def test_fanza_match_and_translate(monkeypatch):
         {"content_id": "abc01234"},
         {
             "content_id": "abc00123",
+            "imageURL": {"large": "https://pics.dmm.co.jp/large.jpg"},
             "description": "旅をする",
             "iteminfo": {"genre": [{"name": "ドラマ"}]},
         },
@@ -84,6 +85,7 @@ def test_fanza_match_and_translate(monkeypatch):
         return response({"translations": [{"text": "去旅行"}]})
 
     monkeypatch.setattr(catalog.requests, "post", translate)
+    assert catalog._fanza("ABC-123")["cover"] == "https://pics.dmm.co.jp/large.jpg"
     result = catalog._merge([catalog._fanza("ABC-123")])
     assert result["synopsis"] == "去旅行" and result["genres"] == ["剧情"]
     assert not catalog._fanza("ABC-12")

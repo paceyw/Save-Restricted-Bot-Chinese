@@ -126,7 +126,7 @@ X_STATUS_RE = re.compile(
 def d_thumbnail(thumbnail_url, save_path, timeout=(5, 20), max_bytes=10 * 1024 * 1024):
     # review (SSRF medium): og:image / movie-JSON covers are page-controlled.
     # Scheme + private-host + registered-domain allowlist, else drop the
-    # cover — _resolve_cover falls back to a video screenshot.
+    # cover — the generic uploader can use a video screenshot.
     if not cover_url_allowed(thumbnail_url,
                              (*_MISSAV_DEFAULT_MIRRORS,
                               *_GETAV_DEFAULT_MIRRORS,
@@ -2027,7 +2027,7 @@ async def _run_hls_download(message, url, hosts, progress_message, downloader, s
         k = await get_video_metadata(download_path)
         duration, width, height = k['duration'], k['width'], k['height']
         cover_file = await _resolve_cover(
-            info.get('thumbnail'), download_dir, download_path, duration, message.from_user.id
+            url, info.get('thumbnail'), details, download_dir
         )
 
         await _safe_delete(progress_message)
@@ -2067,34 +2067,15 @@ async def _run_hls_download(message, url, hosts, progress_message, downloader, s
         await message.reply_text(f"**__发生错误：{e}__**")
         _task_result(task_id, f'❌ 错误：{str(e)[:80]}')
     finally:
-        for temp_path in (download_path, cover_file):
+        for temp_path in (download_path, cover_file, cover_file and cover_file + ".thumb.jpg"):
             if temp_path and os.path.exists(temp_path):
                 os.remove(temp_path)
 
 
-async def _resolve_cover(thumbnail_url, download_dir, video_path, duration, user_id):
-    """Album lead photo: the page og:image cover, screenshot fallback."""
-    if thumbnail_url:
-        cover_path = os.path.join(download_dir, get_random_string() + ".jpg")
-        cover_file = await asyncio.to_thread(d_thumbnail, thumbnail_url, cover_path)
-        if cover_file:
-            logger.info("cover: og:image downloaded (%s…)",
-                        str(thumbnail_url)[:80])
-            return cover_file
-        logger.info("cover: og:image unavailable (%s…), falling back to screenshot",
-                    str(thumbnail_url)[:80])
-    else:
-        logger.info("cover: page has no og:image, falling back to screenshot")
-    async with screenshot_lock:
-        previous_cwd = os.getcwd()
-        try:
-            os.chdir(download_dir)
-            thumb = await screenshot(video_path, duration, user_id)
-            if thumb and not os.path.isabs(thumb):
-                thumb = os.path.join(download_dir, thumb)
-            return thumb
-        finally:
-            os.chdir(previous_cwd)
+async def _resolve_cover(page, thumbnail, details, download_dir):
+    from utils.posters import save_poster
+    path = os.path.join(download_dir, get_random_string() + ".jpg")
+    return await asyncio.to_thread(save_poster, page, thumbnail, details, path)
 
 
 def _segment_times(total_bytes, total_duration, part_size, max_parts):
@@ -2201,7 +2182,7 @@ def _build_album_group(cover_file, video_parts, caption, width, height):
             width=int(width) if first and width else 0,
             height=int(height) if first and height else 0,
             duration=int(part_duration) or 0,
-            thumb=cover_file if first and cover_file else None,
+            thumb=cover_file + ".thumb.jpg" if cover_file else None,
             supports_streaming=True,
         ))
     return group
@@ -2244,6 +2225,14 @@ async def _upload_missav_album(sender, dest_chat, notice_chat, video_path,
         target_kwargs = {}
         if reply_to_message_id is not None:
             target_kwargs["reply_to_message_id"] = reply_to_message_id
+        if len(group) == 1 and not cover_file:
+            await sender.send_video(
+                dest_chat, video_path, caption=caption, supports_streaming=True,
+                duration=int(part_metas[0][1]), width=int(width or 0), height=int(height or 0),
+                progress=progress_bar,
+                progress_args=(UPLOAD_HEADER, prog, time.time(), video_path),
+                **target_kwargs)
+            return
         try:
             await sender.send_media_group(
                 dest_chat, group,
@@ -2264,6 +2253,7 @@ async def _upload_missav_album(sender, dest_chat, notice_chat, video_path,
                 await sender.send_video(
                     dest_chat, path,
                     caption=caption if first and not cover_file else None,
+                    thumb=cover_file + ".thumb.jpg" if cover_file else None,
                     duration=int(part_duration) or 0,
                     width=int(width) if first and width else 0,
                     height=int(height) if first and height else 0,
@@ -2272,8 +2262,9 @@ async def _upload_missav_album(sender, dest_chat, notice_chat, video_path,
                     progress_args=(UPLOAD_HEADER, prog, time.time(), video_path),
                     **target_kwargs,
                 )
-        await _safe_delete(prog)
     finally:
+        if prog:
+            await _safe_delete(prog)
         if video_paths and video_paths[0] != video_path:
             shutil.rmtree(os.path.dirname(video_paths[0]), ignore_errors=True)
 

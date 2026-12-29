@@ -409,3 +409,12 @@ def test_enrich_fc2_code_skips_javbus_uses_getav(monkeypatch):
     assert out["genres"] == ["素人"]
     assert out["actresses"] == ["JP Name"]       # 源 JP 名不拼接
     assert out["actresses_cn"] == ["中文演员"]    # getav 中文名独立成列
+
+
+def test_enrichment_only_attaches_matching_poster(monkeypatch):
+    monkeypatch.setattr(javbus, "fetch_javlibrary_meta", lambda code: None)
+    monkeypatch.setattr(javbus, "fetch_javbus_meta", lambda code: {
+        "title": "DASS-629 sample", "cover": "/pics/cover/test.jpg"})
+    assert javbus.enrich_details({"code": "DASS-629"})["_covers"] == [
+        "https://www.javbus.com/pics/cover/test.jpg"]
+    assert "_covers" not in javbus.enrich_details({"code": "DASS-62"})

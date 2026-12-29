@@ -501,6 +501,14 @@ def _enrich_details(details, url):
             meta = None
         if not meta:
             continue
+        poster = meta.get("cover")
+        if poster:
+            from urllib.parse import urljoin
+            if fetch is _javlibrary_source_meta:  # exact heading checked by fetch
+                details.setdefault("_covers", []).append(urljoin(JAVLIBRARY_BASE + "/", html_unescape(poster)))
+            elif fetch is _javbus_source_meta and re.match(
+                    re.escape(code) + r"(?![a-z0-9-])", meta.get("title") or "", re.I):
+                details.setdefault("_covers", []).append(urljoin(f"https://{JAVBUS_HOST}/", poster))
         contributed = False  # 本源真正补到东西才记为命中（仅封面页不算）
         if not details.get("title") and meta.get("title"):
             details["title"] = meta["title"]

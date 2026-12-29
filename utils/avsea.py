@@ -23,6 +23,7 @@ from utils.missav import (
     _http_get,
     _looks_blocked,
     _meta_content,
+    page_poster,
 )
 
 logger = logging.getLogger(__name__)
@@ -196,8 +197,7 @@ def fetch_avsea_movie(url):
     details = extract_details(text, url)
     from utils.versions import site_flags
     details["badges"] = site_flags("avsea", url, _og_title(text) + " " + lines[0]["label"])
-    img_m = _OG_IMAGE_RE.search(text)
-    thumbnail = html_lib.unescape(img_m.group(1)) if img_m else ""
+    thumbnail = page_poster(text)
     return {"lines": lines, "details": details, "thumbnail": thumbnail,
             "url": url}
 
